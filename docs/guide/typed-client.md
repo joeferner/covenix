@@ -82,6 +82,37 @@ const slice = await api.users.getAvatar({ params: { id }, headers: { Range: 'byt
 Path params are interpolated, query is serialized, and a `File`/`File[]` body
 switches the request to `multipart/form-data` automatically.
 
+### Request inputs vs responses: defaults
+
+Request inputs (`params`, `query`, `body`) are typed with the schema's **input**
+type and responses with its **output** type, the same split as `z.input` /
+`z.output`. A field with a `.default()` is therefore optional when you send it
+and always present when the server returns it.
+
+A named schema (`.meta({ id })`) that's used as a request input and has such a
+field gets a second type with an `Input` suffix:
+
+```typescript
+const KeyRef = z
+  .object({ key: z.string(), keyEncoding: z.enum(['utf8', 'base64']).default('utf8') })
+  .meta({ id: 'KeyRef' });
+
+// generated:
+export interface KeyRef {
+  key: string;
+  keyEncoding: 'utf8' | 'base64'; // responses: always present
+}
+export interface KeyRefInput {
+  key: string;
+  keyEncoding?: 'utf8' | 'base64'; // requests: the server fills it in
+}
+```
+
+The `Input` variant is only generated when the two shapes actually differ and
+the schema appears in a request. Nested named schemas use their own `Input`
+variants. If `KeyRefInput` is already taken, a numeric suffix is added
+(`KeyRefInput2`).
+
 ## Responses: throw by default, `.raw()` for exhaustive handling
 
 The default call form returns the **success body** and **throws** a

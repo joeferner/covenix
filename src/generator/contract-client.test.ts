@@ -20,6 +20,7 @@ import {
   Summary,
   Tags,
 } from '../decorators.js';
+import { BodyParam } from '../parameters.js';
 import { generateContract } from '../contract.js';
 import { generateTypeScriptClient } from './contract-client.js';
 
@@ -519,5 +520,177 @@ describe('validating client — integer / multipleOf / exclusive-bound constrain
       source,
     );
     await expect(api.list({ query: { start: 0 } })).resolves.toEqual({ total: 3, step: 2.5 });
+  });
+});
+
+// --- Request inputs use input types (#39): a field with a .default() is
+// optional for the caller; responses keep the output type.
+
+/** Strict-mode diagnostics for a generated (types-only) client plus usage code. */
+function strictDiagnostics(source: string): string[] {
+  const dir = mkdtempSync(join(tmpdir(), 'covenix-client-io-'));
+  tmpDirs.push(dir);
+  const file = join(dir, 'api.gen.ts');
+  writeFileSync(file, source);
+  const program = ts.createProgram([file], {
+    strict: true,
+    target: ts.ScriptTarget.ES2022,
+    module: ts.ModuleKind.NodeNext,
+    moduleResolution: ts.ModuleResolutionKind.NodeNext,
+    lib: ['lib.es2022.d.ts', 'lib.dom.d.ts'],
+    noEmit: true,
+    skipLibCheck: true,
+  });
+  return ts
+    .getPreEmitDiagnostics(program)
+    .map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n'));
+}
+
+describe('generateTypeScriptClient — input types for request defaults', () => {
+  // The example from the issue, verbatim.
+  const KeyRef = z
+    .object({
+      connectionId: z.string(),
+      key: z.string(),
+      keyEncoding: z.enum(['utf8', 'base64']).default('utf8'),
+    })
+    .meta({ id: 'KeyRef' });
+
+  class ValueController {
+    @Post('read')
+    @Body(KeyRef)
+    @Returns(200, z.string())
+    public read(@BodyParam() body: z.infer<typeof KeyRef>): string {
+      return body.key;
+    }
+  }
+
+  const contract = generateContract([ValueController]);
+  const source = generateTypeScriptClient(contract);
+
+  it('keeps the default in the contract', () => {
+    expect(contract.schemas['KeyRef']).toMatchObject({
+      kind: 'object',
+      properties: {
+        keyEncoding: { schema: { kind: 'enum', values: ['utf8', 'base64'] }, default: 'utf8' },
+      },
+    });
+  });
+
+  it('emits a KeyRefInput where the defaulted field is optional, and uses it for the body', () => {
+    expect(source).toContain(
+      'export interface KeyRef {\n  connectionId: string;\n  key: string;\n  keyEncoding: "utf8" | "base64";\n}',
+    );
+    expect(source).toContain(
+      'export interface KeyRefInput {\n  connectionId: string;\n  key: string;\n  keyEncoding?: "utf8" | "base64";\n}',
+    );
+    expect(source).toContain('read: { (args: { body: KeyRefInput; headers?');
+  });
+
+  it('type-checks a call that omits the defaulted field', () => {
+    const usage = `
+declare const api: Client;
+void api.read({ body: { connectionId: 'c', key: 'k' } });
+void api.read({ body: { connectionId: 'c', key: 'k', keyEncoding: 'base64' } });
+`;
+    expect(strictDiagnostics(source + usage)).toEqual([]);
+  });
+
+  it('the validating client accepts a body without the field and applies the default', async () => {
+    const vSource = generateTypeScriptClient(contract, { validate: 'zod' });
+    let sent: unknown;
+    const api = await instantiateValidating<{ read(args: { body: unknown }): Promise<string> }>(
+      (_url, init) => {
+        sent = JSON.parse(init.body as string);
+        return Promise.resolve(jsonResponse(200, 'value'));
+      },
+      vSource,
+    );
+    await expect(api.read({ body: { connectionId: 'c', key: 'k' } })).resolves.toBe('value');
+    expect(sent).toEqual({ connectionId: 'c', key: 'k', keyEncoding: 'utf8' });
+  });
+});
+
+describe('generateTypeScriptClient — a schema used in both request and response', () => {
+  const Encoding = z.enum(['utf8', 'base64']).meta({ id: 'Encoding' });
+  const KeyRef = z
+    .object({ key: z.string(), keyEncoding: Encoding.default('utf8') })
+    .meta({ id: 'KeyRef' });
+  const KeyRefList = z.object({ items: z.array(KeyRef) }).meta({ id: 'KeyRefList' });
+  // Has a default but only ever appears in responses: no input variant.
+  const Stats = z.object({ count: z.number().default(0) }).meta({ id: 'Stats' });
+
+  class KeysController {
+    @Post('echo')
+    @Body(KeyRef)
+    @Returns(200, KeyRef)
+    public echo(): unknown {
+      return null;
+    }
+
+    @Post('bulk')
+    @Body(KeyRefList)
+    @Returns(200, KeyRefList)
+    public bulk(): unknown {
+      return null;
+    }
+
+    @Get('stats')
+    @Returns(200, Stats)
+    public stats(): unknown {
+      return null;
+    }
+  }
+
+  const source = generateTypeScriptClient(generateContract([KeysController]));
+
+  it('uses the input variant for the body and the output type for the response', () => {
+    expect(source).toContain(
+      'echo: { (args: { body: KeyRefInput; headers?: Record<string, string> }): Promise<KeyRef>;',
+    );
+    expect(source).toContain('keyEncoding: Encoding;');
+    expect(source).toContain('keyEncoding?: Encoding;');
+  });
+
+  it('makes a nested input variant reference the input variants of its children', () => {
+    expect(source).toContain('export interface KeyRefList {\n  items: Array<KeyRef>;\n}');
+    expect(source).toContain('export interface KeyRefListInput {\n  items: Array<KeyRefInput>;\n}');
+    expect(source).toContain('(args: { body: KeyRefListInput; headers?');
+    expect(source).toContain('Promise<KeyRefList>');
+  });
+
+  it('adds no input variant when nothing differs or the schema is never an input', () => {
+    expect(source).not.toContain('EncodingInput');
+    expect(source).not.toContain('StatsInput');
+    expect(source).toContain('export interface Stats {\n  count: number;\n}');
+  });
+
+  it('type-checks; the response field is required, the request field optional', () => {
+    const usage = `
+declare const api: Client;
+async function use(): Promise<Encoding> {
+  const out = await api.echo({ body: { key: 'k' } });
+  await api.bulk({ body: { items: [{ key: 'a' }, { key: 'b', keyEncoding: 'base64' }] } });
+  return out.keyEncoding;
+}
+void use;
+`;
+    expect(strictDiagnostics(source + usage)).toEqual([]);
+  });
+
+  it('suffixes the input name when <Id>Input is already taken', () => {
+    const KeyRefInput = z.object({ other: z.string() }).meta({ id: 'KeyRefInput' });
+    class TakenController {
+      @Post()
+      @Body(KeyRef)
+      @Returns(200, KeyRefInput)
+      public go(): unknown {
+        return null;
+      }
+    }
+    const taken = generateTypeScriptClient(generateContract([TakenController]));
+    expect(taken).toContain('export interface KeyRefInput2 {');
+    expect(taken).toContain('(args: { body: KeyRefInput2; headers?');
+    expect(strictDiagnostics(taken)).toEqual([]);
   });
 });
