@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import http from 'node:http';
+import vm from 'node:vm';
 import type { AddressInfo } from 'node:net';
 import multer, { type Options } from 'multer';
 import { z } from 'zod';
@@ -1283,6 +1284,162 @@ describe('serveDocs', () => {
       '/docs/openapi.json',
     );
     expect((res.body as { openapi: string }).openapi).toBe('3.0.3');
+  });
+});
+
+describe('serveDocs bundle + configuration', () => {
+  function docsApp(options?: Parameters<Covenix['serveDocs']>[2]): express.Express {
+    const app = express();
+    const api = new Covenix({ info: { title: 'Docs API', version: '1.0.0' } });
+    api.register(new HelloController());
+    api.serveDocs(app, '/docs', options);
+    return app;
+  }
+
+  /** Decodes the `data-configuration` attribute the way a browser + the UI would. */
+  function configurationOf(html: string): unknown {
+    const match = /data-configuration="([^"]*)"/.exec(html);
+    if (!match) {
+      return undefined;
+    }
+    const decoded = match[1]!
+      .replace(/&quot;/g, '"')
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&amp;/g, '&');
+    // Scalar additionally does this to the decoded value before JSON.parse.
+    return JSON.parse(decoded.split('&quot;').join('"'));
+  }
+
+  it('serves a single-file bundle for scalar and redoc instead of the package', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'covenix-bundle-'));
+    writeFileSync(join(dir, 'scalar.js'), '/* vendored scalar */');
+    writeFileSync(join(dir, 'redoc.js'), '/* vendored redoc */');
+
+    const scalar = await request(docsApp({ bundle: join(dir, 'scalar.js') })).get(
+      '/docs/scalar.js',
+    );
+    expect(scalar.status).toBe(200);
+    expect(scalar.text).toBe('/* vendored scalar */');
+
+    const redoc = await request(docsApp({ ui: 'redoc', bundle: join(dir, 'redoc.js') })).get(
+      '/docs/redoc.standalone.js',
+    );
+    expect(redoc.status).toBe(200);
+    expect(redoc.text).toBe('/* vendored redoc */');
+  });
+
+  it('serves a swagger-ui asset directory as the bundle', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'covenix-swagger-'));
+    writeFileSync(join(dir, 'swagger-ui-bundle.js'), '/* vendored swagger */');
+    writeFileSync(join(dir, 'swagger-ui.css'), '/* vendored css */');
+    const app = docsApp({ ui: 'swagger-ui', bundle: dir });
+    expect((await request(app).get('/docs/assets/swagger-ui-bundle.js')).text).toBe(
+      '/* vendored swagger */',
+    );
+    expect((await request(app).get('/docs/assets/swagger-ui.css')).text).toBe('/* vendored css */');
+  });
+
+  it('rejects a missing bundle, a swagger-ui bundle that is not its directory, and bundle + cdn', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'covenix-bad-bundle-'));
+    expect(() => docsApp({ bundle: join(dir, 'nope.js') })).toThrow(/could not find/);
+    expect(() => docsApp({ bundle: dir })).toThrow(/could not find/); // a directory, not a file
+    writeFileSync(join(dir, 'swagger-ui-bundle.js'), '');
+    expect(() => docsApp({ ui: 'swagger-ui', bundle: join(dir, 'swagger-ui-bundle.js') })).toThrow(
+      /directory/,
+    );
+    expect(() => docsApp({ cdn: true, bundle: dir })).toThrow(/cannot be combined/);
+  });
+
+  it('gives the self-hosted Scalar page privacy-friendly defaults', async () => {
+    const html = await request(docsApp()).get('/docs');
+    expect(configurationOf(html.text)).toEqual({
+      telemetry: false,
+      agent: { disabled: true },
+      mcp: { disabled: true },
+      withDefaultFonts: false,
+    });
+  });
+
+  it('merges the configuration over the Scalar defaults (user wins, one level deep)', async () => {
+    const html = await request(
+      docsApp({
+        configuration: { withDefaultFonts: true, agent: { key: 'k' }, theme: 'moon' },
+      }),
+    ).get('/docs');
+    expect(configurationOf(html.text)).toEqual({
+      telemetry: false,
+      agent: { disabled: true, key: 'k' },
+      mcp: { disabled: true },
+      withDefaultFonts: true,
+      theme: 'moon',
+    });
+  });
+
+  it('leaves Scalar defaults alone from a CDN, passing only the given configuration', async () => {
+    const none = await request(docsApp({ cdn: true })).get('/docs');
+    expect(none.text).not.toContain('data-configuration');
+    const some = await request(docsApp({ cdn: true, configuration: { theme: 'moon' } })).get(
+      '/docs',
+    );
+    expect(configurationOf(some.text)).toEqual({ theme: 'moon' });
+  });
+
+  it('adds no data-configuration for swagger-ui and redoc without configuration', async () => {
+    for (const ui of ['swagger-ui', 'redoc'] as const) {
+      const html = await request(docsApp({ ui })).get('/docs');
+      expect(html.text).not.toContain('data-configuration');
+    }
+  });
+
+  const payload = {
+    title: '</script><script>alert("x")</script>',
+    quotes: `it's "quoted" & &quot;entity&quot; &amp;`,
+    separators: 'a\u2028b\u2029c',
+    nested: { list: [1, '<b>', null, true] },
+  };
+
+  for (const ui of ['scalar', 'swagger-ui', 'redoc'] as const) {
+    it(`${ui}: JSON-encodes and HTML-escapes the configuration`, async () => {
+      const html = (await request(docsApp({ ui, configuration: payload })).get('/docs')).text;
+      expect(html).not.toContain('<script>alert');
+      expect(html).not.toContain('</script><script>alert');
+      const attr = /data-configuration="([^"]*)"/.exec(html)![1]!;
+      expect(attr).not.toMatch(/[<>'"]/);
+      expect(attr).not.toMatch(/[\u2028\u2029]/);
+      expect(configurationOf(html)).toMatchObject(payload);
+      // Still no inline script content.
+      for (const m of html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/g)) {
+        expect(m[1]).toBe('');
+      }
+    });
+  }
+
+  it('init.js passes the decoded configuration to Swagger UI and Redoc', async () => {
+    for (const ui of ['swagger-ui', 'redoc'] as const) {
+      const app = docsApp({ ui, configuration: { ...payload, dom_id: '#elsewhere' } });
+      const html = (await request(app).get('/docs')).text;
+      const js = (await request(app).get('/docs/init.js')).text;
+      const decoded = JSON.stringify(configurationOf(html));
+      const calls: unknown[] = [];
+      vm.runInNewContext(js, {
+        window: {},
+        document: {
+          currentScript: { dataset: { url: './docs/openapi.json', configuration: decoded } },
+          querySelector: () => 'redoc-element',
+        },
+        SwaggerUIBundle: (o: unknown) => calls.push(o),
+        Redoc: { init: (...args: unknown[]) => calls.push(args) },
+      });
+      if (ui === 'swagger-ui') {
+        // The served spec URL is overridable, dom_id isn't.
+        expect(calls).toEqual([{ url: './docs/openapi.json', ...payload, dom_id: '#app' }]);
+      } else {
+        expect(calls).toEqual([
+          ['./docs/openapi.json', { ...payload, dom_id: '#elsewhere' }, 'redoc-element'],
+        ]);
+      }
+    }
   });
 });
 
