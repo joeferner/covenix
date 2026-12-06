@@ -837,7 +837,7 @@ export class Covenix {
    *
    * @param router - The Express app or `express.Router()` to mount onto.
    * @param path - Mount path for the UI, relative to `router`. Defaults to `'/docs'`.
-   * @param options - UI choice, `cdn`, `specVersion`, `title`.
+   * @param options - UI choice, `cdn`, `specVersion`, `schemas`, `title`, `nonce`.
    * @returns This instance, for chaining.
    *
    * @example

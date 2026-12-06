@@ -1,7 +1,7 @@
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { existsSync, readFileSync } from 'node:fs';
-import express, { type IRouter, type Request, type RequestHandler } from 'express';
+import express, { type IRouter, type Request, type RequestHandler, type Response } from 'express';
 import type { ZodType } from 'zod';
 import type { OpenApiDocument, SpecVersion } from './swagger.js';
 
@@ -16,9 +16,12 @@ export interface ServeDocsOptions {
   ui?: DocsUi;
   /**
    * Serve the UI assets from a CDN instead of the installed package. `false`
-   * (default) self-hosts from `node_modules` — works offline / under strict CSP,
-   * but requires the UI's package to be installed. `true` needs no install but
-   * fetches the bundle from jsDelivr at runtime.
+   * (default) self-hosts from `node_modules`, which works offline and with
+   * `script-src 'self'`, but requires the UI's package to be installed. `true`
+   * needs no install but fetches the bundle from jsDelivr at runtime. The page
+   * never uses inline scripts. The UIs may still need other CSP directives
+   * (inline styles, `blob:` workers); the "Content Security Policy" section of
+   * the docs guide lists them.
    */
   cdn?: boolean;
   /** OpenAPI spec version to serve. Defaults to `'3.1'`. */
@@ -31,6 +34,18 @@ export interface ServeDocsOptions {
   schemas?: ZodType[];
   /** Page `<title>`. Defaults to `'API Reference'`. */
   title?: string;
+  /**
+   * A CSP nonce for the docs page, or a function returning the current
+   * request's nonce (for example `(_req, res) => res.locals.cspNonce`).
+   *
+   * The page has no inline scripts, so a `script-src 'self'` policy needs no
+   * nonce. This is for nonce-based policies, where `'strict-dynamic'` makes the
+   * browser ignore `'self'`. The nonce is set on the page's `<script>` and
+   * `<link rel="stylesheet">` tags, and handed to the UIs that can put it on
+   * the `<style>` elements they inject: Scalar (through a
+   * `<meta property="csp-nonce">` tag) and Redoc (through its `nonce` option).
+   */
+  nonce?: string | ((req: Request, res: Response) => string);
 }
 
 /** The optional peer package each self-hosted UI needs. */
@@ -89,6 +104,38 @@ const HEAD = (title: string): string =>
   `<meta name="viewport" content="width=device-width, initial-scale=1">`;
 
 /**
+ * Starts Swagger UI. Served as its own file (no inline script, so a CSP needs
+ * no `'unsafe-inline'`); the page-relative spec URL comes from the script
+ * tag's `data-url`.
+ */
+const SWAGGER_UI_INIT = `(function () {
+  var script = document.currentScript;
+  window.ui = SwaggerUIBundle({ url: script.dataset.url, dom_id: '#app' });
+})();
+`;
+
+/**
+ * Starts Redoc. Initialized from a file instead of `<redoc spec-url>` so the
+ * CSP nonce (read from the `nonce` IDL property, which survives the browser's
+ * nonce hiding) can be passed as Redoc's `nonce` option for the `<style>`
+ * elements it injects.
+ */
+const REDOC_INIT = `(function () {
+  var script = document.currentScript;
+  var options = {};
+  if (script.nonce) options.nonce = script.nonce;
+  Redoc.init(script.dataset.url, options, document.querySelector('redoc'));
+})();
+`;
+
+/** Route handler serving a fixed JavaScript source. */
+const sendJs =
+  (source: string): RequestHandler =>
+  (_req, res) => {
+    res.type('js').send(source);
+  };
+
+/**
  * The prefix, relative to the docs page, under which the page's own files
  * (spec, bundle, assets) are served: `./docs/` or `./`.
  *
@@ -133,13 +180,21 @@ export function mountDocs(
     res.json(getSpec());
   });
 
-  /** Serves the page; `body` receives the HTML-escaped {@link assetPrefix}. */
-  const sendHtml = (body: (prefix: string) => string): RequestHandler => {
+  /**
+   * Serves the page. `body` receives the HTML-escaped {@link assetPrefix} and
+   * a ` nonce="..."` attribute (empty without a `nonce` option) to put on each
+   * `<script>`/`<link>` tag.
+   */
+  const sendHtml = (
+    body: (prefix: string, nonceAttr: string) => string,
+    extraHead: (nonce: string) => string = () => '',
+  ): RequestHandler => {
     return (req, res) => {
-      const html = body(escapeHtml(assetPrefix(req)));
-      res
-        .type('html')
-        .send(`<!doctype html><html><head>${HEAD(title)}</head><body>${html}</body></html>`);
+      const nonce = typeof options.nonce === 'function' ? options.nonce(req, res) : options.nonce;
+      const nonceAttr = nonce ? ` nonce="${escapeHtml(nonce)}"` : '';
+      const head = HEAD(title) + (nonce ? extraHead(escapeHtml(nonce)) : '');
+      const html = body(escapeHtml(assetPrefix(req)), nonceAttr);
+      res.type('html').send(`<!doctype html><html><head>${head}</head><body>${html}</body></html>`);
     };
   };
 
@@ -153,9 +208,10 @@ export function mountDocs(
       }
       router.use(`${base}/assets`, express.static(dir));
     }
+    router.get(`${base}/init.js`, sendJs(SWAGGER_UI_INIT));
     router.get(
       root,
-      sendHtml((p) => {
+      sendHtml((p, n) => {
         const cssUrl = options.cdn
           ? 'https://cdn.jsdelivr.net/npm/swagger-ui-dist/swagger-ui.css'
           : `${p}assets/swagger-ui.css`;
@@ -163,9 +219,9 @@ export function mountDocs(
           ? 'https://cdn.jsdelivr.net/npm/swagger-ui-dist/swagger-ui-bundle.js'
           : `${p}assets/swagger-ui-bundle.js`;
         return (
-          `<link rel="stylesheet" href="${cssUrl}"><div id="app"></div>` +
-          `<script src="${jsUrl}"></script>` +
-          `<script>window.ui=SwaggerUIBundle({url:${JSON.stringify(`${p}openapi.json`)},dom_id:'#app'})</script>`
+          `<link rel="stylesheet" href="${cssUrl}"${n}><div id="app"></div>` +
+          `<script src="${jsUrl}"${n}></script>` +
+          `<script src="${p}init.js" data-url="${p}openapi.json"${n}></script>`
         );
       }),
     );
@@ -184,13 +240,19 @@ export function mountDocs(
         res.sendFile(file, SEND_FILE_OPTIONS);
       });
     }
+    router.get(`${base}/init.js`, sendJs(REDOC_INIT));
     router.get(
       root,
-      sendHtml((p) => {
+      sendHtml((p, n) => {
         const jsUrl = options.cdn
           ? 'https://cdn.jsdelivr.net/npm/redoc/bundles/redoc.standalone.js'
           : `${p}redoc.standalone.js`;
-        return `<redoc spec-url="${p}openapi.json"></redoc><script src="${jsUrl}"></script>`;
+        // No `spec-url` on <redoc>: that would make Redoc start itself without
+        // the options init.js passes.
+        return (
+          `<redoc></redoc><script src="${jsUrl}"${n}></script>` +
+          `<script src="${p}init.js" data-url="${p}openapi.json"${n}></script>`
+        );
       }),
     );
     return;
@@ -210,11 +272,20 @@ export function mountDocs(
   }
   router.get(
     root,
-    sendHtml((p) => {
-      const jsUrl = options.cdn
-        ? 'https://cdn.jsdelivr.net/npm/@scalar/api-reference'
-        : `${p}scalar.js`;
-      return `<script id="api-reference" data-url="${p}openapi.json"></script><script src="${jsUrl}"></script>`;
-    }),
+    sendHtml(
+      (p, n) => {
+        const jsUrl = options.cdn
+          ? 'https://cdn.jsdelivr.net/npm/@scalar/api-reference'
+          : `${p}scalar.js`;
+        // An empty <script> carrying data attributes: Scalar reads its settings
+        // from it, it runs no code.
+        return (
+          `<script id="api-reference" data-url="${p}openapi.json"></script>` +
+          `<script src="${jsUrl}"${n}></script>`
+        );
+      },
+      // Scalar reads this for the nonce of the <style id="scalar-style"> it injects.
+      (nonce) => `<meta property="csp-nonce" content="${nonce}">`,
+    ),
   );
 }

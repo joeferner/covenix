@@ -1193,21 +1193,80 @@ describe('serveDocs', () => {
   it('serves the Swagger UI + static assets', async () => {
     const app = docsApp('/docs', { ui: 'swagger-ui' });
     const html = await request(app).get('/docs');
-    expect(html.text).toContain('SwaggerUIBundle');
-    expect(html.text).toContain('"./docs/openapi.json"');
+    expect(html.text).toContain('<script src="./docs/init.js" data-url="./docs/openapi.json">');
 
     const js = await request(app).get('/docs/assets/swagger-ui-bundle.js');
     expect(js.status).toBe(200);
     expect(js.headers['content-type']).toContain('javascript');
+
+    const init = await request(app).get('/docs/init.js');
+    expect(init.status).toBe(200);
+    expect(init.headers['content-type']).toContain('javascript');
+    expect(init.text).toContain('SwaggerUIBundle');
+    expect(init.text).toContain('script.dataset.url');
   });
 
   it('serves the Redoc UI + its self-hosted bundle', async () => {
     const app = docsApp('/docs', { ui: 'redoc' });
     const html = await request(app).get('/docs');
-    expect(html.text).toContain('<redoc spec-url="./docs/openapi.json">');
+    expect(html.text).toContain('<redoc></redoc>');
+    expect(html.text).toContain('<script src="./docs/init.js" data-url="./docs/openapi.json">');
 
     const js = await request(app).get('/docs/redoc.standalone.js');
     expect(js.status).toBe(200);
+
+    const init = await request(app).get('/docs/init.js');
+    expect(init.status).toBe(200);
+    expect(init.text).toContain('Redoc.init(');
+  });
+
+  /** Contents of every `<script>` element in a page. */
+  function inlineScripts(html: string): string[] {
+    return [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/g)].map((m) => m[1]!);
+  }
+
+  for (const ui of ['scalar', 'swagger-ui', 'redoc'] as const) {
+    for (const cdn of [false, true]) {
+      it(`${ui}${cdn ? ' (cdn)' : ''}: page has no inline script content`, async () => {
+        const html = await request(docsApp('/docs', { ui, cdn })).get('/docs');
+        const scripts = inlineScripts(html.text);
+        expect(scripts.length).toBeGreaterThan(0);
+        for (const body of scripts) {
+          expect(body).toBe('');
+        }
+        expect(html.text).not.toMatch(/\son[a-z]+=/i); // no inline event handlers either
+      });
+    }
+  }
+
+  it('applies a static nonce to every script and stylesheet tag', async () => {
+    const html = await request(docsApp('/docs', { ui: 'swagger-ui', nonce: 'abc"<' })).get('/docs');
+    const tags = [...html.text.matchAll(/<(?:script|link)\b[^>]*>/g)].map((m) => m[0]);
+    expect(tags.length).toBe(3);
+    for (const tag of tags) {
+      expect(tag).toContain('nonce="abc&quot;&lt;"');
+    }
+  });
+
+  it('calls a nonce function per request', async () => {
+    let n = 0;
+    const app = docsApp('/docs', { ui: 'redoc', nonce: () => `n${++n}` });
+    const first = await request(app).get('/docs');
+    const second = await request(app).get('/docs');
+    expect(first.text).toContain('nonce="n1"');
+    expect(second.text).toContain('nonce="n2"');
+    expect(second.text).not.toContain('nonce="n1"');
+  });
+
+  it('passes the nonce to Scalar through <meta property="csp-nonce">', async () => {
+    const html = await request(docsApp('/docs', { nonce: 'xyz' })).get('/docs');
+    expect(html.text).toContain('<meta property="csp-nonce" content="xyz">');
+    expect(html.text).toContain('src="./docs/scalar.js" nonce="xyz"');
+  });
+
+  it('adds no nonce attributes without the option', async () => {
+    const html = await request(docsApp('/docs')).get('/docs');
+    expect(html.text).not.toContain('nonce');
   });
 
   it('uses a CDN script and serves no local asset when { cdn: true }', async () => {
