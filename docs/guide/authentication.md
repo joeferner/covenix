@@ -63,15 +63,16 @@ produce both at once:
 import { bearer, basic, apiKey, oauth2 } from 'covenix';
 
 security: {
-  bearerAuth: bearer(handler, { bearerFormat: 'JWT' }), // { type: 'http', scheme: 'bearer' }
-  basicAuth: basic(handler),                            // { type: 'http', scheme: 'basic' }
+  bearerAuth: bearer(handler, { bearerFormat: 'JWT', realm: 'api' }), // { type: 'http', scheme: 'bearer' }
+  basicAuth: basic(handler, { realm: 'api' }),                      // { type: 'http', scheme: 'basic' }
   apiKey: apiKey({ in: 'header', name: 'X-API-Key' }, handler),
   oauth: oauth2({ authorizationCode: { /* ... */ } }, handler),
 }
 ```
 
-For anything the builders don't cover, pass a raw `{ scheme, handler }` — `scheme`
-is any OpenAPI [Security Scheme Object](https://spec.openapis.org/oas/v3.1.0#security-scheme-object).
+For anything the builders don't cover, pass a raw `{ scheme, handler, challenge? }`
+— `scheme` is any OpenAPI [Security Scheme Object](https://spec.openapis.org/oas/v3.1.0#security-scheme-object),
+`challenge` its optional [`WWW-Authenticate`](#www-authenticate) challenge.
 
 ## Injecting the principal
 
@@ -105,6 +106,8 @@ getData(@Principal() who: Principal) { ... }
 
 covenix runs each in order and injects the first success. If none succeed, the
 first failure is reported (a `null` return → `401`; a thrown `403` is preserved).
+A `401` lists the `WWW-Authenticate` challenges of all the schemes that failed
+(see below).
 
 ## Class-wide and per-route
 
@@ -132,6 +135,46 @@ a handler throws it) through the normal error pipeline. The optional
 `application/problem+json` body (`{ type, title, status }`); handlers that throw
 `http-errors` (or any error with a `status`) compose with your own Express error
 middleware.
+
+## WWW-Authenticate
+
+A `401` response must name the authentication schemes the client can use in a
+`WWW-Authenticate` header ([RFC 9110 §11.6.1](https://www.rfc-editor.org/rfc/rfc9110#section-11.6.1)).
+covenix adds it for you when a route rejects a request with `401`:
+
+| Builder                        | Default challenge                                                       |
+| ------------------------------ | ----------------------------------------------------------------------- |
+| `bearer(h)`                    | `Bearer` ([RFC 6750](https://www.rfc-editor.org/rfc/rfc6750#section-3)) |
+| `bearer(h, { realm: 'api' })`  | `Bearer realm="api"`                                                    |
+| `basic(h)`                     | `Basic realm="api"` (RFC 7617 requires a realm)                         |
+| `basic(h, { realm: 'Admin' })` | `Basic realm="Admin"`                                                   |
+| `apiKey(...)`                  | none — API keys have no standard scheme                                 |
+| `oauth2(...)`                  | none                                                                    |
+
+`bearer` and `basic` take `challenge` to replace the whole challenge (e.g.
+`'Bearer realm="api", error="invalid_token"'`) or `challenge: false` to send none;
+`apiKey` and `oauth2` take an optional `challenge` as a third argument.
+
+The challenge is sent when the handler returns `null`/`undefined`, and also when
+it throws a `401` (a `SecurityError` or an `http-errors` error) that doesn't carry
+its own `WWW-Authenticate` header. To send a specific challenge, put it on the
+error:
+
+```typescript
+throw new SecurityError(401, 'Token expired', {
+  headers: { 'WWW-Authenticate': 'Bearer realm="api", error="invalid_token"' },
+});
+```
+
+On a route that accepts several schemes, the `401` carries the challenges of every
+scheme that failed with `401`, in `@Security` order, in one header (RFC 9110
+allows a list of challenges), e.g. `WWW-Authenticate: Bearer realm="api", Basic realm="api"`.
+A scheme without a challenge (an API key) is skipped, so a route that accepts a
+bearer token or an API key still advertises `Bearer`. A `403` gets no challenge.
+
+The header travels on the error's `headers`, which both
+[`covenixErrorHandler()`](/guide/validation) and Express's default error handler
+send.
 
 ## OpenAPI
 

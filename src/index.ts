@@ -55,7 +55,10 @@ export {
 export type { ParamContext, ParamResolver } from './metadata.js';
 export { bearer, basic, apiKey, oauth2 } from './security.js';
 export type {
+  BasicOptions,
   BearerOptions,
+  ChallengeOptions,
+  HttpChallengeOptions,
   SecurityConfig,
   SecurityHandler,
   SecurityScheme,
@@ -89,6 +92,7 @@ export {
 export type {
   ProblemDetails,
   CovenixErrorHandlerOptions,
+  CovenixErrorOptions,
   CovenixNotFoundOptions,
 } from './errors.js';
 export { toJsonSchema, generateOpenApiDocument, generateSwagger } from './swagger.js';
