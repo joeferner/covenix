@@ -833,11 +833,12 @@ export class Covenix {
    * By default the assets are self-hosted from the chosen UI's package (an
    * optional peer dependency: `@scalar/api-reference` for `'scalar'`,
    * `swagger-ui-dist` for `'swagger-ui'`, `redoc` for `'redoc'`) — install the
-   * one you use, or pass `{ cdn: true }` to load it from a CDN instead.
+   * one you use, pass `{ bundle }` to serve a vendored copy of its bundle, or
+   * pass `{ cdn: true }` to load it from a CDN instead.
    *
    * @param router - The Express app or `express.Router()` to mount onto.
    * @param path - Mount path for the UI, relative to `router`. Defaults to `'/docs'`.
-   * @param options - UI choice, `cdn`, `specVersion`, `schemas`, `title`, `nonce`.
+   * @param options - UI choice, `cdn`, `bundle`, `configuration`, `specVersion`, `schemas`, `title`, `nonce`.
    * @returns This instance, for chaining.
    *
    * @example

@@ -37,11 +37,11 @@ api.serveDocs(app); // Scalar at /docs
 api.serveDocs(app, '/docs', { ui: 'swagger-ui' }); // or 'redoc'
 ```
 
-The UI assets are **self-hosted from `node_modules`** by default (works offline /
-under strict CSP), so install the one you use — it's an optional peer dependency:
+The UI assets are **self-hosted from `node_modules`** by default (works offline,
+with `script-src 'self'`), so install the one you use — it's an optional peer dependency:
 `@scalar/api-reference` (Scalar, the default), `swagger-ui-dist` (Swagger UI), or
 `redoc`. If it isn't installed, `serveDocs` throws a message telling you which to
-install — or pass `{ cdn: true }` to load the bundle from a CDN with no install:
+install. You can also serve a vendored copy of the bundle (see [Vendoring the UI bundle](#vendoring-the-ui-bundle)), or pass `{ cdn: true }` to load it from a CDN with no install:
 
 ```typescript
 api.serveDocs(app, '/docs', { ui: 'scalar', cdn: true }); // no peer dep needed
@@ -98,17 +98,17 @@ found by reading the bundled packages (`@scalar/api-reference` 1.60,
 `swagger-ui-dist` 5.32, `redoc` 2.5). It was **not** tested in a browser
 against a live policy, so check your browser console for violations:
 
-| UI         | Directive                                | Why                                                                                                                                                                                                                                                                 |
-| ---------- | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| all        | `connect-src 'self'`                     | The UI fetches `openapi.json`. "Try it" requests also need the origins of your `servers`.                                                                                                                                                                           |
-| scalar     | `style-src 'unsafe-inline'` or the nonce | Injects a `<style id="scalar-style">` element. It takes its nonce from `<meta property="csp-nonce">`.                                                                                                                                                               |
-| scalar     | `img-src data:`                          | Its CSS uses `data:image/svg+xml` URLs for icons (`mask-image`).                                                                                                                                                                                                    |
-| scalar     | `worker-src blob:`                       | The bundle creates a module Worker from a `blob:` URL. We didn't trace which feature uses it.                                                                                                                                                                       |
-| scalar     | `font-src https://fonts.scalar.com`      | With `withDefaultFonts` on (Scalar's default), it loads Inter and a mono font from there.                                                                                                                                                                           |
-| scalar     | `connect-src` for `*.scalar.com`         | The bundle's defaults point at `proxy.scalar.com` (proxy for "Try it" requests to non-local URLs), `api.scalar.com`, `registry.scalar.com` and `dashboard.scalar.com`, and it has a `telemetry` option that defaults to on. We didn't trace when each is contacted. |
-| swagger-ui | `img-src data:`                          | `swagger-ui.css` uses `data:` SVG, PNG and JPEG images.                                                                                                                                                                                                             |
-| redoc      | `style-src 'unsafe-inline'` or the nonce | styled-components injects `<style>` elements. They carry Redoc's `nonce` option, which covenix passes.                                                                                                                                                              |
-| redoc      | `worker-src blob:`                       | The search index runs in a Worker created from a `blob:` URL.                                                                                                                                                                                                       |
+| UI         | Directive                                | Why                                                                                                                                                                                                                                                                                                                                                       |
+| ---------- | ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| all        | `connect-src 'self'`                     | The UI fetches `openapi.json`. "Try it" requests also need the origins of your `servers`.                                                                                                                                                                                                                                                                 |
+| scalar     | `style-src 'unsafe-inline'` or the nonce | Injects a `<style id="scalar-style">` element. It takes its nonce from `<meta property="csp-nonce">`.                                                                                                                                                                                                                                                     |
+| scalar     | `img-src data:`                          | Its CSS uses `data:image/svg+xml` URLs for icons (`mask-image`).                                                                                                                                                                                                                                                                                          |
+| scalar     | `worker-src blob:`                       | The bundle creates a module Worker from a `blob:` URL. We didn't trace which feature uses it.                                                                                                                                                                                                                                                             |
+| scalar     | `font-src https://fonts.scalar.com`      | With `withDefaultFonts` on, it loads Inter and a mono font from there. Scalar turns it on by default; covenix turns it off on the self-hosted page (see [Configuring the UI](#configuring-the-ui)).                                                                                                                                                       |
+| scalar     | `connect-src` for `*.scalar.com`         | The bundle's defaults point at `proxy.scalar.com` (proxy for "Try it" requests to non-local URLs), `api.scalar.com`, `registry.scalar.com` and `dashboard.scalar.com`, and it has a `telemetry` option that defaults to on. covenix turns off telemetry, the agent and MCP on the self-hosted page. We didn't trace when each remaining URL is contacted. |
+| swagger-ui | `img-src data:`                          | `swagger-ui.css` uses `data:` SVG, PNG and JPEG images.                                                                                                                                                                                                                                                                                                   |
+| redoc      | `style-src 'unsafe-inline'` or the nonce | styled-components injects `<style>` elements. They carry Redoc's `nonce` option, which covenix passes.                                                                                                                                                                                                                                                    |
+| redoc      | `worker-src blob:`                       | The search index runs in a Worker created from a `blob:` URL.                                                                                                                                                                                                                                                                                             |
 
 We found no `eval` in the Scalar bundle. Swagger UI and Redoc contain
 `Function("return this")()` only as a fallback for finding the global object,
@@ -121,6 +121,103 @@ source. We didn't check whether Swagger UI's markdown rendering produces
 
 `{ cdn: true }` additionally needs `https://cdn.jsdelivr.net` in `script-src`
 (and in `style-src` for Swagger UI's CSS).
+
+### Configuring the UI
+
+`configuration` is passed to the UI as JSON: Scalar's
+configuration
+(as `data-configuration`), Swagger UI's `SwaggerUIBundle` options, or Redoc's
+options. It must be JSON-serializable, so callbacks can't be passed:
+
+```typescript
+api.serveDocs(app, '/docs', { configuration: { theme: 'moon', hideClientButton: true } });
+api.serveDocs(app, '/docs', { ui: 'swagger-ui', configuration: { docExpansion: 'none' } });
+api.serveDocs(app, '/docs', { ui: 'redoc', configuration: { hideDownloadButtons: true } });
+```
+
+The self-hosted Scalar page starts from defaults that keep it from contacting
+Scalar's services:
+
+```typescript
+{
+  telemetry: false,
+  agent: { disabled: true },  // the "Ask AI" agent
+  mcp: { disabled: true },
+  withDefaultFonts: false,    // fonts from fonts.scalar.com
+}
+```
+
+Your `configuration` is merged over these, one level deep for objects. So
+`{ withDefaultFonts: true }` brings the fonts back, and `{ agent: { key } }`
+still leaves the agent disabled unless you also pass `disabled: false`. With
+`{ cdn: true }`, the page already depends on a third party, so Scalar's own
+defaults apply and only your `configuration` is passed.
+
+### Vendoring the UI bundle
+
+Self-hosting resolves the UI from its installed package at runtime, which makes
+the package a production dependency. Each UI's `node_modules` footprint, measured
+with npm 10.9 on Linux (`npm i --ignore-scripts` in an empty project, then
+`du -sh node_modules`):
+
+| Package                                                                                     | Packages installed | `node_modules` | File(s) covenix serves                                |
+| ------------------------------------------------------------------------------------------- | ------------------ | -------------- | ----------------------------------------------------- |
+| `@scalar/api-reference` 1.87.0                                                              | 277                | 291 MB         | `dist/browser/standalone.js`, 4.7 MB (1.4 MB gzipped) |
+| `@scalar/api-reference` 1.60.0                                                              | 281                | 247 MB         | `dist/browser/standalone.js`, 3.5 MB (1.0 MB gzipped) |
+| `redoc` 2.5.4 (with its peers `react`, `react-dom`, `mobx`, `styled-components`, `core-js`) | 115                | 85 MB          | `bundles/redoc.standalone.js`, 1.1 MB                 |
+| `swagger-ui-dist` 5.36.0                                                                    | 2                  | 13 MB          | `swagger-ui-bundle.js` + `swagger-ui.css`, 2.0 MB     |
+
+(Issue #38 reports 479 packages and about 360 MB for `@scalar/api-reference`
+1.87.0. We got less, maybe because of the npm version, the platform or
+`--ignore-scripts`. Either way the tree is far larger than the one file served.)
+`swagger-ui-dist`'s second package is `@scarf/scarf`, an install-time telemetry
+package.
+
+To keep all that out of production, make the UI a devDependency, copy its
+bundle into your build output, and point `bundle` at the copy. Then the package
+isn't needed at runtime:
+
+```bash
+npm i -D @scalar/api-reference
+```
+
+```js
+// scripts/copy-docs-bundle.mjs: run after your build, e.g.
+// "build": "tsc && node scripts/copy-docs-bundle.mjs"
+import { cpSync, existsSync } from 'node:fs';
+
+const from = 'node_modules/@scalar/api-reference';
+const to = 'dist/vendor/scalar';
+cpSync(`${from}/dist/browser/standalone.js`, `${to}/standalone.js`);
+// Ship the license notices with the code (1.87 has both; 1.60 has neither).
+for (const file of ['LICENSE', 'THIRD_PARTY_NOTICES']) {
+  if (existsSync(`${from}/${file}`)) cpSync(`${from}/${file}`, `${to}/${file}`);
+}
+```
+
+```typescript
+import { fileURLToPath } from 'node:url';
+
+api.serveDocs(app, '/docs', {
+  bundle: fileURLToPath(new URL('./vendor/scalar/standalone.js', import.meta.url)),
+});
+```
+
+`standalone.js` is self-contained. The `chunks/` directory next to it belongs
+to `standalone.esm.js`, which covenix doesn't use.
+
+For the other UIs, `bundle` points at:
+
+- **Redoc:** a copy of `redoc/bundles/redoc.standalone.js` (with
+  `redoc.standalone.js.LICENSE.txt`). The bundle already contains React and
+  Redoc's other peers.
+- **Swagger UI:** a **directory** holding at least `swagger-ui-bundle.js` and
+  `swagger-ui.css` from `swagger-ui-dist` (plus its `LICENSE` and `NOTICE`).
+  covenix serves the directory as the page's `assets/`.
+
+Relative `bundle` paths are resolved against the working directory when
+`serveDocs` is called, so a path built from `import.meta.url` is more robust.
+`serveDocs` throws at startup if the bundle isn't there.
 
 ## Static generation — no instances required
 

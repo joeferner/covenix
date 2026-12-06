@@ -1,6 +1,6 @@
 import { createRequire } from 'node:module';
-import { dirname, join } from 'node:path';
-import { existsSync, readFileSync } from 'node:fs';
+import { dirname, join, resolve as resolvePath } from 'node:path';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import express, { type IRouter, type Request, type RequestHandler, type Response } from 'express';
 import type { ZodType } from 'zod';
 import type { OpenApiDocument, SpecVersion } from './swagger.js';
@@ -46,6 +46,79 @@ export interface ServeDocsOptions {
    * `<meta property="csp-nonce">` tag) and Redoc (through its `nonce` option).
    */
   nonce?: string | ((req: Request, res: Response) => string);
+  /**
+   * Path to a UI bundle to serve instead of resolving the UI's package, so
+   * the package needn't be installed at runtime. Make the package a
+   * devDependency and copy its bundle into your build output. Relative paths
+   * are resolved against the working directory when `serveDocs` is called.
+   *
+   * - `scalar`: the file `@scalar/api-reference/dist/browser/standalone.js`.
+   * - `redoc`: the file `redoc/bundles/redoc.standalone.js`.
+   * - `swagger-ui`: the directory of `swagger-ui-dist`'s assets, containing at
+   *   least `swagger-ui-bundle.js` and `swagger-ui.css`.
+   *
+   * Can't be combined with `cdn: true`.
+   */
+  bundle?: string;
+  /**
+   * Options for the UI, JSON-encoded into the page: Scalar's configuration
+   * (`data-configuration`), Swagger UI's `SwaggerUIBundle` options, or Redoc's
+   * `Redoc.init` options. Must be JSON-serializable, so callbacks can't be
+   * passed. Swagger UI's `dom_id` is always `'#app'`; a `url` here replaces
+   * the served spec.
+   *
+   * The self-hosted Scalar page (no `cdn`) starts from privacy-friendly
+   * defaults that keep it from contacting Scalar's services:
+   * `{ telemetry: false, agent: { disabled: true }, mcp: { disabled: true },
+   * withDefaultFonts: false }`. Your configuration is merged over them (one
+   * level deep for objects), so `{ withDefaultFonts: true }` or
+   * `{ agent: { disabled: false } }` turns a feature back on.
+   */
+  configuration?: Record<string, unknown>;
+}
+
+/**
+ * Defaults for the self-hosted Scalar page, so it doesn't contact Scalar's
+ * services (telemetry, the "Ask AI" agent, MCP, fonts from fonts.scalar.com)
+ * unless the app opts in. Option names checked against `@scalar/types` 0.14.
+ */
+const SCALAR_PRIVACY_DEFAULTS: Readonly<Record<string, unknown>> = Object.freeze({
+  telemetry: false,
+  agent: { disabled: true },
+  mcp: { disabled: true },
+  withDefaultFonts: false,
+});
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** Merges `override` over `defaults`, one level deep for plain objects. */
+function mergeConfiguration(
+  defaults: Readonly<Record<string, unknown>>,
+  override: Record<string, unknown> = {},
+): Record<string, unknown> {
+  const merged: Record<string, unknown> = { ...defaults };
+  for (const [key, value] of Object.entries(override)) {
+    const base = merged[key];
+    merged[key] = isPlainObject(base) && isPlainObject(value) ? { ...base, ...value } : value;
+  }
+  return merged;
+}
+
+/**
+ * JSON-encodes `value` for a double-quoted HTML attribute. `<`, `>`, `&`, `'`
+ * and U+2028/U+2029 become `\uXXXX` escapes inside the JSON, so the decoded
+ * attribute holds no markup and no `&...;` sequence. Scalar's parser
+ * replaces a literal `&quot;` in the decoded value with `"`, so a raw `&`
+ * would corrupt such values. The HTML escaping then takes care of the `"`.
+ */
+function jsonAttribute(value: unknown): string {
+  const json = JSON.stringify(value).replace(
+    /[<>&'\u2028\u2029]/g,
+    (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`,
+  );
+  return escapeHtml(json);
 }
 
 /** The optional peer package each self-hosted UI needs. */
@@ -87,8 +160,45 @@ function packageDir(name: string): string {
 function missing(ui: DocsUi): Error {
   return new Error(
     `covenix: serveDocs({ ui: '${ui}' }) needs "${UI_PACKAGE[ui]}" installed ` +
-      `(npm i ${UI_PACKAGE[ui]}), or pass { cdn: true } to load it from a CDN.`,
+      `(npm i ${UI_PACKAGE[ui]}), a copy of its bundle passed as { bundle }, ` +
+      `or { cdn: true } to load it from a CDN.`,
   );
+}
+
+/**
+ * The absolute path of the self-hosted bundle to serve: `options.bundle` when
+ * given (checked to exist), otherwise `fromPackage()`. `undefined` in `cdn`
+ * mode. `required` is the file that must exist relative to a directory
+ * bundle (swagger-ui), or `undefined` for a single-file bundle.
+ */
+function resolveBundle(
+  ui: DocsUi,
+  options: ServeDocsOptions,
+  fromPackage: () => string,
+  required?: string,
+): string | undefined {
+  if (options.cdn) {
+    if (options.bundle !== undefined) {
+      throw new Error('covenix: serveDocs options `bundle` and `cdn: true` cannot be combined.');
+    }
+    return undefined;
+  }
+  if (options.bundle !== undefined) {
+    const path = resolvePath(options.bundle);
+    const check = required ? join(path, required) : path;
+    if (!existsSync(check) || (required === undefined && !statSync(check).isFile())) {
+      throw new Error(
+        `covenix: serveDocs({ ui: '${ui}', bundle }) could not find ${check}` +
+          (required ? ` (bundle must be the directory of ${UI_PACKAGE[ui]}'s assets)` : ''),
+      );
+    }
+    return path;
+  }
+  try {
+    return fromPackage();
+  } catch {
+    throw missing(ui);
+  }
 }
 
 /**
@@ -106,27 +216,37 @@ const HEAD = (title: string): string =>
 /**
  * Starts Swagger UI. Served as its own file (no inline script, so a CSP needs
  * no `'unsafe-inline'`); the page-relative spec URL comes from the script
- * tag's `data-url`.
+ * tag's `data-url`, the `configuration` option from `data-configuration`.
  */
 const SWAGGER_UI_INIT = `(function () {
   var script = document.currentScript;
-  window.ui = SwaggerUIBundle({ url: script.dataset.url, dom_id: '#app' });
+  var config = script.dataset.configuration ? JSON.parse(script.dataset.configuration) : {};
+  window.ui = SwaggerUIBundle(Object.assign({ url: script.dataset.url }, config, { dom_id: '#app' }));
 })();
 `;
 
 /**
  * Starts Redoc. Initialized from a file instead of `<redoc spec-url>` so the
- * CSP nonce (read from the `nonce` IDL property, which survives the browser's
- * nonce hiding) can be passed as Redoc's `nonce` option for the `<style>`
+ * `configuration` option (from `data-configuration`) and the CSP nonce (read
+ * from the `nonce` IDL property, which survives the browser's nonce hiding)
+ * can be passed as Redoc options. Redoc puts the nonce on the `<style>`
  * elements it injects.
  */
 const REDOC_INIT = `(function () {
   var script = document.currentScript;
-  var options = {};
+  var options = script.dataset.configuration ? JSON.parse(script.dataset.configuration) : {};
   if (script.nonce) options.nonce = script.nonce;
   Redoc.init(script.dataset.url, options, document.querySelector('redoc'));
 })();
 `;
+
+/** ` data-configuration="..."` for `configuration`, or `''` when empty. */
+function configurationAttr(configuration: Record<string, unknown> | undefined): string {
+  if (!configuration || Object.keys(configuration).length === 0) {
+    return '';
+  }
+  return ` data-configuration="${jsonAttribute(configuration)}"`;
+}
 
 /** Route handler serving a fixed JavaScript source. */
 const sendJs =
@@ -199,15 +319,16 @@ export function mountDocs(
   };
 
   if (ui === 'swagger-ui') {
-    if (!options.cdn) {
-      let dir: string;
-      try {
-        dir = dirname(require.resolve('swagger-ui-dist/swagger-ui-bundle.js'));
-      } catch {
-        throw missing('swagger-ui');
-      }
+    const dir = resolveBundle(
+      ui,
+      options,
+      () => dirname(require.resolve('swagger-ui-dist/swagger-ui-bundle.js')),
+      'swagger-ui-bundle.js',
+    );
+    if (dir !== undefined) {
       router.use(`${base}/assets`, express.static(dir));
     }
+    const config = configurationAttr(options.configuration);
     router.get(`${base}/init.js`, sendJs(SWAGGER_UI_INIT));
     router.get(
       root,
@@ -221,7 +342,7 @@ export function mountDocs(
         return (
           `<link rel="stylesheet" href="${cssUrl}"${n}><div id="app"></div>` +
           `<script src="${jsUrl}"${n}></script>` +
-          `<script src="${p}init.js" data-url="${p}openapi.json"${n}></script>`
+          `<script src="${p}init.js" data-url="${p}openapi.json"${config}${n}></script>`
         );
       }),
     );
@@ -229,17 +350,15 @@ export function mountDocs(
   }
 
   if (ui === 'redoc') {
-    if (!options.cdn) {
-      let file: string;
-      try {
-        file = require.resolve('redoc/bundles/redoc.standalone.js');
-      } catch {
-        throw missing('redoc');
-      }
+    const file = resolveBundle(ui, options, () =>
+      require.resolve('redoc/bundles/redoc.standalone.js'),
+    );
+    if (file !== undefined) {
       router.get(`${base}/redoc.standalone.js`, (_req, res) => {
         res.sendFile(file, SEND_FILE_OPTIONS);
       });
     }
+    const config = configurationAttr(options.configuration);
     router.get(`${base}/init.js`, sendJs(REDOC_INIT));
     router.get(
       root,
@@ -251,7 +370,7 @@ export function mountDocs(
         // the options init.js passes.
         return (
           `<redoc></redoc><script src="${jsUrl}"${n}></script>` +
-          `<script src="${p}init.js" data-url="${p}openapi.json"${n}></script>`
+          `<script src="${p}init.js" data-url="${p}openapi.json"${config}${n}></script>`
         );
       }),
     );
@@ -259,17 +378,22 @@ export function mountDocs(
   }
 
   // scalar (default)
-  if (!options.cdn) {
-    let file: string;
-    try {
-      file = join(packageDir('@scalar/api-reference'), 'dist', 'browser', 'standalone.js');
-    } catch {
-      throw missing('scalar');
-    }
+  const file = resolveBundle(ui, options, () =>
+    join(packageDir('@scalar/api-reference'), 'dist', 'browser', 'standalone.js'),
+  );
+  if (file !== undefined) {
     router.get(`${base}/scalar.js`, (_req, res) => {
       res.sendFile(file, SEND_FILE_OPTIONS);
     });
   }
+  // Self-hosted: keep Scalar from contacting its services unless asked to.
+  // From a CDN the page already depends on a third party, so Scalar's own
+  // defaults stay.
+  const config = configurationAttr(
+    options.cdn
+      ? options.configuration
+      : mergeConfiguration(SCALAR_PRIVACY_DEFAULTS, options.configuration),
+  );
   router.get(
     root,
     sendHtml(
@@ -280,7 +404,7 @@ export function mountDocs(
         // An empty <script> carrying data attributes: Scalar reads its settings
         // from it, it runs no code.
         return (
-          `<script id="api-reference" data-url="${p}openapi.json"></script>` +
+          `<script id="api-reference" data-url="${p}openapi.json"${config}></script>` +
           `<script src="${jsUrl}"${n}></script>`
         );
       },
