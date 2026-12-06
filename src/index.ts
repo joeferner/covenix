@@ -13,6 +13,7 @@ export {
   Body,
   Returns,
   ReturnsFile,
+  ReturnsProblem,
   Security,
   Use,
   Sse,
@@ -22,7 +23,12 @@ export {
   Deprecated,
   Example,
 } from './decorators.js';
-export type { ReturnsOptions, ReturnsFileOptions, SseOptions } from './decorators.js';
+export type {
+  ReturnsOptions,
+  ReturnsFileOptions,
+  ReturnsProblemOptions,
+  SseOptions,
+} from './decorators.js';
 export { applyDecorators } from './apply-decorators.js';
 export { SseEvent } from './sse.js';
 export type { SseEventInit } from './sse.js';
@@ -87,6 +93,7 @@ export {
   ValidationError,
   ResponseValidationError,
   CovenixError,
+  ProblemDetailsSchema,
   covenixErrorHandler,
   covenixNotFound,
 } from './errors.js';

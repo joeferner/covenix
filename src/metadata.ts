@@ -23,6 +23,11 @@ export interface ResponseMetadata {
   description?: string | undefined;
   /** Response headers (`@Returns(..., { headers })`), name → Zod schema. */
   headers?: Record<string, ZodType> | undefined;
+  /**
+   * Media type of the `@Returns` body (`@Returns(..., { mediaType })`);
+   * `undefined` means `application/json`.
+   */
+  mediaType?: string | undefined;
 }
 
 /** A `text/event-stream` response declaration recorded by `@Sse`. */
@@ -352,6 +357,16 @@ export function addResponseDescription(
   description: string,
 ): void {
   responseEntry(responsesFor(target, handlerName), status).description = description;
+}
+
+/** Records the media type of a `@Returns` body for a status code. Called by `@Returns`. */
+export function addResponseMediaType(
+  target: object,
+  handlerName: string | undefined,
+  status: number,
+  mediaType: string,
+): void {
+  responseEntry(responsesFor(target, handlerName), status).mediaType = mediaType;
 }
 
 /** Records a binary/file response for a status code. Called by `@ReturnsFile`. */

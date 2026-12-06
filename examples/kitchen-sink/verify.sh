@@ -94,6 +94,19 @@ expect 422 "POST /v1/users (invalid body)" -X POST "$BASE/v1/users" \
   -H 'content-type: application/json' -d '{"username":"x"}'
 expect 400 "GET /v1/users/not-a-uuid (bad path param)" "$BASE/v1/users/not-a-uuid"
 
+# A thrown http-errors NotFound is rendered as Problem Details (errorHandler
+# { all: true }), the application/problem+json body @ReturnsProblem(404) documents.
+NF_HEADERS="$TMP/notfound.headers"
+NF_BODY="$(curl -s -D "$NF_HEADERS" "$BASE/v1/users/00000000-0000-4000-8000-000000000000")"
+if grep -qi '^content-type: *application/problem+json' "$NF_HEADERS" &&
+  printf '%s' "$NF_BODY" | grep -q '"status":404'; then
+  echo "    ✓ GET /v1/users/:id (unknown) → 404 application/problem+json"
+else
+  echo "    ✗ GET /v1/users/:id (unknown) did not send a 404 problem+json: $NF_BODY"
+  sed -n '1,6p' "$NF_HEADERS"
+  fail=1
+fi
+
 # serveDocs: the UI HTML at /docs references the spec at /docs/openapi.json.
 expect 200 "GET /docs/openapi.json (serveDocs spec)" "$BASE/docs/openapi.json"
 if curl -s "$BASE/docs" | grep -q '/docs/openapi.json'; then

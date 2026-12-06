@@ -39,9 +39,18 @@ export interface PaginationQueryInput {
   limit?: number;
 }
 
-export interface Error {
+/** An RFC 9457 Problem Details object. */
+export interface ProblemDetails {
+  /** A URI identifying the problem type; `about:blank` means "see `title`". */
+  type: string;
+  /** Short, human-readable summary of the problem type. */
+  title: string;
+  /** HTTP status code. */
   status: number;
-  errors: Array<{ path: Array<string>; message: string }>;
+  /** Human-readable explanation specific to this occurrence of the problem. */
+  detail?: string;
+  /** Field-level validation errors. */
+  errors?: Array<{ path: Array<(string | number)>; message: string }>;
 }
 
 export interface UploadResult {
@@ -99,7 +108,7 @@ const Health$schema: z.ZodType<Health> = z.object({ status: z.literal("ok"), upt
 const User$schema: z.ZodType<User> = z.object({ id: z.string().uuid(), username: z.string().min(3).max(32), email: z.string().email(), role: z.enum(["admin","user"]).default("user"), createdAt: z.string(), lastSeenAt: z.coerce.date().optional() });
 const UserList$schema: z.ZodType<UserList> = z.object({ items: z.array(z.lazy(() => User$schema)), page: z.number().int(), limit: z.number().int(), total: z.number().int() });
 const PaginationQuery$schema: z.ZodType<PaginationQuery> = z.object({ page: z.number().int().min(1).default(1), limit: z.number().int().min(1).max(100).default(20) });
-const Error$schema: z.ZodType<Error> = z.object({ status: z.number().int(), errors: z.array(z.object({ path: z.array(z.string()), message: z.string() })) });
+const ProblemDetails$schema: z.ZodType<ProblemDetails> = z.object({ type: z.string(), title: z.string(), status: z.number().int(), detail: z.string().optional(), errors: z.array(z.object({ path: z.array(z.union([z.string(), z.number()])), message: z.string() })).optional() });
 const UploadResult$schema: z.ZodType<UploadResult> = z.object({ filename: z.string(), contentType: z.string(), size: z.number().int(), caption: z.string().optional() });
 const CreateUser$schema: z.ZodType<CreateUser> = z.object({ username: z.string().min(3).max(32), email: z.string().email(), role: z.enum(["admin","user"]).optional(), lastSeenAt: z.coerce.date().optional() });
 const UpdateUser$schema: z.ZodType<UpdateUser> = z.object({ username: z.string().min(3).max(32).optional(), email: z.string().email().optional(), role: z.enum(["admin","user"]).optional(), lastSeenAt: z.coerce.date().optional() });
@@ -221,10 +230,15 @@ function toFormData(body: unknown): FormData {
   return form;
 }
 
+/** True for application/json and any JSON flavor (+json, e.g. application/problem+json). */
+function isJsonMediaType(contentType: string): boolean {
+  const essence = (contentType.split(';')[0] ?? '').trim().toLowerCase();
+  return /^[^\/\s]+\/([^\/\s]*\+)?json$/.test(essence);
+}
+
 async function parseBody(res: Response): Promise<unknown> {
   if (res.status === 204) return undefined;
-  const contentType = res.headers.get('content-type') ?? '';
-  if (contentType.includes('json')) {
+  if (isJsonMediaType(res.headers.get('content-type') ?? '')) {
     try {
       return await res.json();
     } catch {
@@ -348,9 +362,9 @@ export interface Client {
     /** List users (paginated) */
     list: { (args?: { query?: PaginationQueryInput; headers?: Record<string, string> }): Promise<UserList>; raw(args?: { query?: PaginationQueryInput; headers?: Record<string, string> }): Promise<{ status: 200; body: UserList; headers: Headers }> };
     /** Fetch a single user by id */
-    get: { (args: { params: { id: string }; headers?: Record<string, string> }): Promise<User>; raw(args: { params: { id: string }; headers?: Record<string, string> }): Promise<{ status: 200; body: User; headers: Headers } | { status: 404; body: Error; headers: Headers }> };
+    get: { (args: { params: { id: string }; headers?: Record<string, string> }): Promise<User>; raw(args: { params: { id: string }; headers?: Record<string, string> }): Promise<{ status: 200; body: User; headers: Headers } | { status: 404; body: ProblemDetails; headers: Headers }> };
     /** List users related to a given user (paginated) */
-    related: { (args: { params: { id: string }; query?: PaginationQueryInput; headers?: Record<string, string> }): Promise<UserList>; raw(args: { params: { id: string }; query?: PaginationQueryInput; headers?: Record<string, string> }): Promise<{ status: 200; body: UserList; headers: Headers } | { status: 404; body: Error; headers: Headers }> };
+    related: { (args: { params: { id: string }; query?: PaginationQueryInput; headers?: Record<string, string> }): Promise<UserList>; raw(args: { params: { id: string }; query?: PaginationQueryInput; headers?: Record<string, string> }): Promise<{ status: 200; body: UserList; headers: Headers } | { status: 404; body: ProblemDetails; headers: Headers }> };
     /**
      * Avatar URL for a user (no method-level schema on this route)
      *
@@ -360,27 +374,27 @@ export interface Client {
      */
     getUserAvatarUrl: { (args?: { headers?: Record<string, string> }): Promise<{ url: string }>; raw(args?: { headers?: Record<string, string> }): Promise<{ status: 200; body: { url: string }; headers: Headers }> };
     /** Download a user as a CSV file */
-    export: { (args: { params: { id: string }; headers?: Record<string, string> }): Promise<Blob>; raw(args: { params: { id: string }; headers?: Record<string, string> }): Promise<{ status: 200; body: Blob; headers: Headers } | { status: 404; body: Error; headers: Headers }> };
+    export: { (args: { params: { id: string }; headers?: Record<string, string> }): Promise<Blob>; raw(args: { params: { id: string }; headers?: Record<string, string> }): Promise<{ status: 200; body: Blob; headers: Headers } | { status: 404; body: ProblemDetails; headers: Headers }> };
     /** Upload an avatar image for a user */
-    uploadAvatar: { (args: { params: { id: string }; body: { avatar: File | Blob; caption?: string }; headers?: Record<string, string> }): Promise<UploadResult>; raw(args: { params: { id: string }; body: { avatar: File | Blob; caption?: string }; headers?: Record<string, string> }): Promise<{ status: 200; body: UploadResult; headers: Headers } | { status: 404; body: Error; headers: Headers }> };
+    uploadAvatar: { (args: { params: { id: string }; body: { avatar: File | Blob; caption?: string }; headers?: Record<string, string> }): Promise<UploadResult>; raw(args: { params: { id: string }; body: { avatar: File | Blob; caption?: string }; headers?: Record<string, string> }): Promise<{ status: 200; body: UploadResult; headers: Headers } | { status: 404; body: ProblemDetails; headers: Headers }> };
     /** Upload multiple photos for a user */
-    uploadPhotos: { (args: { params: { id: string }; body: { photos: Array<File | Blob> }; headers?: Record<string, string> }): Promise<{ uploaded: number }>; raw(args: { params: { id: string }; body: { photos: Array<File | Blob> }; headers?: Record<string, string> }): Promise<{ status: 200; body: { uploaded: number }; headers: Headers } | { status: 404; body: Error; headers: Headers }> };
+    uploadPhotos: { (args: { params: { id: string }; body: { photos: Array<File | Blob> }; headers?: Record<string, string> }): Promise<{ uploaded: number }>; raw(args: { params: { id: string }; body: { photos: Array<File | Blob> }; headers?: Record<string, string> }): Promise<{ status: 200; body: { uploaded: number }; headers: Headers } | { status: 404; body: ProblemDetails; headers: Headers }> };
     /** Download a user avatar (supports HTTP Range) */
-    getAvatar: { (args: { params: { id: string }; headers?: Record<string, string> }): Promise<Blob>; raw(args: { params: { id: string }; headers?: Record<string, string> }): Promise<{ status: 200; body: Blob; headers: Headers } | { status: 404; body: Error; headers: Headers }> };
+    getAvatar: { (args: { params: { id: string }; headers?: Record<string, string> }): Promise<Blob>; raw(args: { params: { id: string }; headers?: Record<string, string> }): Promise<{ status: 200; body: Blob; headers: Headers } | { status: 404; body: ProblemDetails; headers: Headers }> };
     /** Create a user */
-    create: { (args: { body: CreateUser; headers?: Record<string, string> }): Promise<User>; raw(args: { body: CreateUser; headers?: Record<string, string> }): Promise<{ status: 201; body: User; headers: Headers } | { status: 422; body: Error; headers: Headers }> };
+    create: { (args: { body: CreateUser; headers?: Record<string, string> }): Promise<User>; raw(args: { body: CreateUser; headers?: Record<string, string> }): Promise<{ status: 201; body: User; headers: Headers } | { status: 422; body: ProblemDetails; headers: Headers }> };
     /** Replace a user */
-    replace: { (args: { params: { id: string }; body: CreateUser; headers?: Record<string, string> }): Promise<User>; raw(args: { params: { id: string }; body: CreateUser; headers?: Record<string, string> }): Promise<{ status: 200; body: User; headers: Headers } | { status: 404; body: Error; headers: Headers }> };
+    replace: { (args: { params: { id: string }; body: CreateUser; headers?: Record<string, string> }): Promise<User>; raw(args: { params: { id: string }; body: CreateUser; headers?: Record<string, string> }): Promise<{ status: 200; body: User; headers: Headers } | { status: 404; body: ProblemDetails; headers: Headers }> };
     /** Partially update a user */
-    update: { (args: { params: { id: string }; body: UpdateUser; headers?: Record<string, string> }): Promise<User>; raw(args: { params: { id: string }; body: UpdateUser; headers?: Record<string, string> }): Promise<{ status: 200; body: User; headers: Headers } | { status: 404; body: Error; headers: Headers }> };
+    update: { (args: { params: { id: string }; body: UpdateUser; headers?: Record<string, string> }): Promise<User>; raw(args: { params: { id: string }; body: UpdateUser; headers?: Record<string, string> }): Promise<{ status: 200; body: User; headers: Headers } | { status: 404; body: ProblemDetails; headers: Headers }> };
     /** Delete a user (admin only) */
-    remove: { (args: { params: { id: string }; headers?: Record<string, string> }): Promise<void>; raw(args: { params: { id: string }; headers?: Record<string, string> }): Promise<{ status: 204; body: void; headers: Headers } | { status: 401; body: Error; headers: Headers } | { status: 403; body: Error; headers: Headers } | { status: 404; body: Error; headers: Headers }> };
+    remove: { (args: { params: { id: string }; headers?: Record<string, string> }): Promise<void>; raw(args: { params: { id: string }; headers?: Record<string, string> }): Promise<{ status: 204; body: void; headers: Headers } | { status: 401; body: ProblemDetails; headers: Headers } | { status: 403; body: ProblemDetails; headers: Headers } | { status: 404; body: ProblemDetails; headers: Headers }> };
   };
   auth: {
     /** Exchange credentials for a bearer token */
-    login: { (args: { body: Login; headers?: Record<string, string> }): Promise<Token>; raw(args: { body: Login; headers?: Record<string, string> }): Promise<{ status: 200; body: Token; headers: Headers } | { status: 401; body: Error; headers: Headers }> };
+    login: { (args: { body: Login; headers?: Record<string, string> }): Promise<Token>; raw(args: { body: Login; headers?: Record<string, string> }): Promise<{ status: 200; body: Token; headers: Headers } | { status: 401; body: ProblemDetails; headers: Headers }> };
     /** Return the currently authenticated user */
-    me: { (args?: { headers?: Record<string, string> }): Promise<User>; raw(args?: { headers?: Record<string, string> }): Promise<{ status: 200; body: User; headers: Headers } | { status: 401; body: Error; headers: Headers }> };
+    me: { (args?: { headers?: Record<string, string> }): Promise<User>; raw(args?: { headers?: Record<string, string> }): Promise<{ status: 200; body: User; headers: Headers } | { status: 401; body: ProblemDetails; headers: Headers }> };
     /** Report whether a session cookie is present */
     session: { (args?: { headers?: Record<string, string> }): Promise<SessionResult>; raw(args?: { headers?: Record<string, string> }): Promise<{ status: 200; body: SessionResult; headers: Headers }> };
   };
@@ -399,21 +413,21 @@ export function createClient(options: ClientOptions): Client {
     },
     users: {
       list: method({ method: "get", path: "/v1/users", query: z.lazy(() => PaginationQuery$schema), responses: { 200: z.lazy(() => UserList$schema) } }),
-      get: method({ method: "get", path: "/v1/users/{id}", params: z.object({ id: z.string().uuid() }), responses: { 200: z.lazy(() => User$schema), 404: z.lazy(() => Error$schema) } }),
-      related: method({ method: "get", path: "/v1/users/{id}/related", params: z.object({ id: z.string().uuid() }), query: z.lazy(() => PaginationQuery$schema), responses: { 200: z.lazy(() => UserList$schema), 404: z.lazy(() => Error$schema) } }),
+      get: method({ method: "get", path: "/v1/users/{id}", params: z.object({ id: z.string().uuid() }), responses: { 200: z.lazy(() => User$schema), 404: z.lazy(() => ProblemDetails$schema) } }),
+      related: method({ method: "get", path: "/v1/users/{id}/related", params: z.object({ id: z.string().uuid() }), query: z.lazy(() => PaginationQuery$schema), responses: { 200: z.lazy(() => UserList$schema), 404: z.lazy(() => ProblemDetails$schema) } }),
       getUserAvatarUrl: method({ method: "get", path: "/v1/users/{id}/avatar", responses: { 200: z.object({ url: z.string() }) } }),
-      export: method({ method: "get", path: "/v1/users/{id}/export", binary: true, params: z.object({ id: z.string().uuid() }), responses: { 404: z.lazy(() => Error$schema) } }),
-      uploadAvatar: method({ method: "post", path: "/v1/users/{id}/avatar", mediaType: 'multipart/form-data', params: z.object({ id: z.string().uuid() }), body: z.object({ avatar: z.any(), caption: z.string().max(140).optional() }), responses: { 200: z.lazy(() => UploadResult$schema), 404: z.lazy(() => Error$schema) } }),
-      uploadPhotos: method({ method: "post", path: "/v1/users/{id}/photos", mediaType: 'multipart/form-data', params: z.object({ id: z.string().uuid() }), body: z.object({ photos: z.array(z.any()).max(8) }), responses: { 200: z.object({ uploaded: z.number().int() }), 404: z.lazy(() => Error$schema) } }),
-      getAvatar: method({ method: "get", path: "/v1/users/{id}/avatar/raw", binary: true, params: z.object({ id: z.string().uuid() }), responses: { 404: z.lazy(() => Error$schema) } }),
-      create: method({ method: "post", path: "/v1/users", body: z.lazy(() => CreateUser$schema), responses: { 201: z.lazy(() => User$schema), 422: z.lazy(() => Error$schema) } }),
-      replace: method({ method: "put", path: "/v1/users/{id}", params: z.object({ id: z.string().uuid() }), body: z.lazy(() => CreateUser$schema), responses: { 200: z.lazy(() => User$schema), 404: z.lazy(() => Error$schema) } }),
-      update: method({ method: "patch", path: "/v1/users/{id}", params: z.object({ id: z.string().uuid() }), body: z.lazy(() => UpdateUser$schema), responses: { 200: z.lazy(() => User$schema), 404: z.lazy(() => Error$schema) } }),
-      remove: method({ method: "delete", path: "/v1/users/{id}", params: z.object({ id: z.string().uuid() }), responses: { 401: z.lazy(() => Error$schema), 403: z.lazy(() => Error$schema), 404: z.lazy(() => Error$schema) } }),
+      export: method({ method: "get", path: "/v1/users/{id}/export", binary: true, params: z.object({ id: z.string().uuid() }), responses: { 404: z.lazy(() => ProblemDetails$schema) } }),
+      uploadAvatar: method({ method: "post", path: "/v1/users/{id}/avatar", mediaType: 'multipart/form-data', params: z.object({ id: z.string().uuid() }), body: z.object({ avatar: z.any(), caption: z.string().max(140).optional() }), responses: { 200: z.lazy(() => UploadResult$schema), 404: z.lazy(() => ProblemDetails$schema) } }),
+      uploadPhotos: method({ method: "post", path: "/v1/users/{id}/photos", mediaType: 'multipart/form-data', params: z.object({ id: z.string().uuid() }), body: z.object({ photos: z.array(z.any()).max(8) }), responses: { 200: z.object({ uploaded: z.number().int() }), 404: z.lazy(() => ProblemDetails$schema) } }),
+      getAvatar: method({ method: "get", path: "/v1/users/{id}/avatar/raw", binary: true, params: z.object({ id: z.string().uuid() }), responses: { 404: z.lazy(() => ProblemDetails$schema) } }),
+      create: method({ method: "post", path: "/v1/users", body: z.lazy(() => CreateUser$schema), responses: { 201: z.lazy(() => User$schema), 422: z.lazy(() => ProblemDetails$schema) } }),
+      replace: method({ method: "put", path: "/v1/users/{id}", params: z.object({ id: z.string().uuid() }), body: z.lazy(() => CreateUser$schema), responses: { 200: z.lazy(() => User$schema), 404: z.lazy(() => ProblemDetails$schema) } }),
+      update: method({ method: "patch", path: "/v1/users/{id}", params: z.object({ id: z.string().uuid() }), body: z.lazy(() => UpdateUser$schema), responses: { 200: z.lazy(() => User$schema), 404: z.lazy(() => ProblemDetails$schema) } }),
+      remove: method({ method: "delete", path: "/v1/users/{id}", params: z.object({ id: z.string().uuid() }), responses: { 401: z.lazy(() => ProblemDetails$schema), 403: z.lazy(() => ProblemDetails$schema), 404: z.lazy(() => ProblemDetails$schema) } }),
     },
     auth: {
-      login: method({ method: "post", path: "/v1/auth/login", body: z.lazy(() => Login$schema), responses: { 200: z.lazy(() => Token$schema), 401: z.lazy(() => Error$schema) } }),
-      me: method({ method: "get", path: "/v1/auth/me", responses: { 200: z.lazy(() => User$schema), 401: z.lazy(() => Error$schema) } }),
+      login: method({ method: "post", path: "/v1/auth/login", body: z.lazy(() => Login$schema), responses: { 200: z.lazy(() => Token$schema), 401: z.lazy(() => ProblemDetails$schema) } }),
+      me: method({ method: "get", path: "/v1/auth/me", responses: { 200: z.lazy(() => User$schema), 401: z.lazy(() => ProblemDetails$schema) } }),
       session: method({ method: "get", path: "/v1/auth/session", responses: { 200: z.lazy(() => SessionResult$schema) } }),
     },
   } as unknown as Client;

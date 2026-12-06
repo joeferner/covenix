@@ -15,6 +15,7 @@ import {
   Query,
   Returns,
   ReturnsFile,
+  ReturnsProblem,
   Route,
   Sse,
   Summary,
@@ -692,5 +693,77 @@ void use;
     expect(taken).toContain('export interface KeyRefInput2 {');
     expect(taken).toContain('(args: { body: KeyRefInput2; headers?');
     expect(strictDiagnostics(taken)).toEqual([]);
+  });
+});
+
+describe('generated clients — JSON media types', () => {
+  /** A fake response with the given body text and Content-Type. */
+  function typed(status: number, body: string, contentType: string): Response {
+    return new Response(body, { status, headers: { 'content-type': contentType } });
+  }
+
+  it('parses an application/problem+json error body as JSON', async () => {
+    const problem = { type: 'about:blank', title: 'Not Found', status: 404 };
+    const api = await instantiate(() =>
+      Promise.resolve(typed(404, JSON.stringify(problem), 'application/problem+json')),
+    );
+    await expect(api.users.get({ params: { id: 'missing' } })).rejects.toMatchObject({
+      status: 404,
+      body: problem,
+    });
+    expect((await api.users.get.raw({ params: { id: 'missing' } })).body).toEqual(problem);
+  });
+
+  it('parses a success body with a +json media type (and parameters) as JSON', async () => {
+    const api = await instantiate(() =>
+      Promise.resolve(typed(200, '{"id":"a","name":"Ada"}', 'application/hal+json; charset=utf-8')),
+    );
+    expect(await api.users.get({ params: { id: 'a' } })).toEqual({ id: 'a', name: 'Ada' });
+  });
+
+  it('keeps non-JSON media types (even ones containing "json") as text', async () => {
+    const api = await instantiate(() =>
+      Promise.resolve(typed(200, '{"a":1}\n{"a":2}', 'application/x-ndjson')),
+    );
+    expect(await api.users.get({ params: { id: 'a' } })).toBe('{"a":1}\n{"a":2}');
+  });
+
+  it('the validating client validates a problem+json error against ReturnsProblem', async () => {
+    @Route('things')
+    class ThingsController {
+      @Get('{id}')
+      @Params(z.object({ id: z.string() }))
+      @Returns(200, z.object({ id: z.string() }), { mediaType: 'application/hal+json' })
+      @ReturnsProblem(404)
+      public get(): unknown {
+        return null;
+      }
+    }
+    const source = generateTypeScriptClient(
+      generateContract([ThingsController], { title: 'T', version: '1.0.0' }),
+      { validate: 'zod' },
+    );
+    interface ThingsClient {
+      get: {
+        (args: { params: { id: string } }): Promise<{ id: string }>;
+        raw(args: { params: { id: string } }): Promise<{ status: number; body: unknown }>;
+      };
+    }
+    const problem = { type: 'about:blank', title: 'Not Found', status: 404, detail: 'gone' };
+    let next = typed(404, JSON.stringify(problem), 'application/problem+json');
+    const api = await instantiateValidating<ThingsClient>(() => Promise.resolve(next), source);
+    expect(await api.get.raw({ params: { id: 'x' } })).toMatchObject({
+      status: 404,
+      body: problem,
+    });
+
+    // An invalid problem body fails validation: the error schema is enforced.
+    next = typed(404, JSON.stringify({ title: 'Not Found' }), 'application/problem+json');
+    await expect(api.get.raw({ params: { id: 'x' } })).rejects.toMatchObject({
+      name: 'CovenixClientValidationError',
+    });
+
+    next = typed(200, '{"id":"x"}', 'application/hal+json');
+    expect(await api.get({ params: { id: 'x' } })).toEqual({ id: 'x' });
   });
 });

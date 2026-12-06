@@ -7,6 +7,7 @@ import {
   Get,
   Body,
   Returns,
+  ReturnsProblem,
   Summary,
   Example,
   Security,
@@ -19,7 +20,6 @@ import {
   LoginSchema,
   TokenSchema,
   UserSchema,
-  ErrorSchema,
   type Login,
   type Token,
   type User,
@@ -41,7 +41,7 @@ export class AuthController {
   @Example({ username: 'ada', password: 'correct-horse-battery' })
   @Returns(200, TokenSchema)
   @Example({ token: 'fake-token-for-ada', expiresIn: 3600 }, 200)
-  @Returns(401, ErrorSchema)
+  @ReturnsProblem(401)
   public async login(@BodyParam() creds: Login): Promise<Token> {
     const token = await this.auth.login(creds);
     if (!token) throw new createError.Unauthorized('Bad credentials');
@@ -55,7 +55,7 @@ export class AuthController {
   @Summary('Return the currently authenticated user')
   @Security('bearer')
   @Returns(200, UserSchema)
-  @Returns(401, ErrorSchema)
+  @ReturnsProblem(401)
   public me(@Principal() user: User): User {
     return user;
   }

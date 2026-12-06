@@ -6,6 +6,7 @@ import {
   getRoutes,
   type HttpMethod,
   type ParamMetadata,
+  type ResponseMetadata,
   type RouteMetadata,
   type SecurityRequirement,
   type SseResponseDecl,
@@ -577,7 +578,18 @@ function sendHttpResponse(
     res.setHeader(name, value);
   }
   applyCookies(res, response.cookies);
+  setDeclaredMediaType(res, decl);
   res.status(responseStatus).json(output);
+}
+
+/**
+ * Sets a `@Returns(..., { mediaType })` as the `Content-Type` of a JSON body,
+ * unless the handler already set one (`res.json` keeps an existing type).
+ */
+function setDeclaredMediaType(res: Response, decl: ResponseMetadata | undefined): void {
+  if (decl?.mediaType !== undefined && !res.get('Content-Type')) {
+    res.type(decl.mediaType);
+  }
 }
 
 /**
@@ -1082,6 +1094,7 @@ export class Covenix {
             }
             output = result.data;
           }
+          setDeclaredMediaType(res, route.responses[status]);
           res.status(status).json(output);
         })
         .catch(next);

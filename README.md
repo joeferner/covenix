@@ -15,7 +15,18 @@ code generation.
 ```typescript
 import { z } from 'zod';
 import createError from 'http-errors';
-import { Route, Tags, Get, Post, Params, Body, Returns, Param, BodyParam } from 'covenix';
+import {
+  Route,
+  Tags,
+  Get,
+  Post,
+  Params,
+  Body,
+  Returns,
+  ReturnsProblem,
+  Param,
+  BodyParam,
+} from 'covenix';
 
 const UserSchema = z.object({ id: z.string().uuid(), username: z.string() }).meta({ id: 'User' });
 const CreateUserSchema = z.object({ username: z.string() }).meta({ id: 'CreateUser' });
@@ -26,7 +37,7 @@ export class UsersController {
   @Get('{id}')
   @Params(z.object({ id: z.string().uuid() }))
   @Returns(200, UserSchema)
-  @Returns(404, ErrorSchema)
+  @ReturnsProblem(404)
   async getUser(@Param('id') id: string) {
     const user = await db.users.findById(id);
     if (!user) throw new createError.NotFound();
@@ -256,6 +267,10 @@ app.use(covenixErrorHandler());
 // 422 → { type: 'about:blank', title: 'Unprocessable Entity', status: 422,
 //         errors: [{ path: ['name'], message: '...' }] }
 ```
+
+Document those error responses with `@ReturnsProblem(status)`, which declares the
+exported `ProblemDetailsSchema` as `application/problem+json`. For other JSON
+flavors, `@Returns` takes a `mediaType` option.
 
 ---
 

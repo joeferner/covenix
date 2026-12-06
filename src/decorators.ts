@@ -6,6 +6,7 @@ import {
   addMiddleware,
   addResponseHeaders,
   addResponseDescription,
+  addResponseMediaType,
   addReturnSchema,
   addSecurity,
   addSseResponse,
@@ -24,6 +25,7 @@ import {
   type HttpMethod,
 } from './metadata.js';
 import { classOnly, methodOnly } from './apply-decorators.js';
+import { PROBLEM_MEDIA_TYPE, ProblemDetailsSchema } from './errors.js';
 
 /** Options for {@link Returns}. */
 export interface ReturnsOptions {
@@ -34,7 +36,17 @@ export interface ReturnsOptions {
   headers?: Record<string, ZodType>;
   /** Response description for the OpenAPI `responses[status].description`. */
   description?: string;
+  /**
+   * Media type of the body, used in the OpenAPI document and the contract, and
+   * sent as the `Content-Type` when the handler returns a body for this status.
+   * Defaults to `application/json`. The body is always serialized as JSON, so
+   * use a JSON flavor, e.g. `application/problem+json` or `application/hal+json`.
+   */
+  mediaType?: string;
 }
+
+/** Options for {@link ReturnsProblem}: those of {@link Returns}, minus `mediaType`. */
+export type ReturnsProblemOptions = Omit<ReturnsOptions, 'mediaType'>;
 
 /** Options for {@link ReturnsFile}. */
 export interface ReturnsFileOptions {
@@ -184,7 +196,9 @@ export function Body(schema: ZodType): MethodDecorator {
  *
  * @param status - HTTP status code, e.g. `200`.
  * @param schema - Zod schema for the response body; omit for no body.
- * @param options - Extra response metadata, e.g. `headers` or `description`.
+ * @param options - Extra response metadata, e.g. `headers`, `description` or
+ *   `mediaType`. For the error shape {@link covenixErrorHandler} sends, see
+ *   {@link ReturnsProblem}.
  *
  * @example
  * ```ts
@@ -216,7 +230,42 @@ export function Returns(
     if (options?.description !== undefined) {
       addResponseDescription(proto, handlerName, status, options.description);
     }
+    if (options?.mediaType !== undefined) {
+      addResponseMediaType(proto, handlerName, status, options.mediaType);
+    }
   };
+}
+
+/**
+ * Declares an error response in the shape {@link covenixErrorHandler} sends: the
+ * {@link ProblemDetailsSchema} (`#/components/schemas/ProblemDetails`) as
+ * `application/problem+json`. Shorthand for
+ * `@Returns(status, ProblemDetailsSchema, { mediaType: 'application/problem+json' })`.
+ * Like `@Returns`, usable on a method or the controller class.
+ *
+ * Only documents the response: errors reach the client through `next(err)` and
+ * the error handler, never through response validation.
+ *
+ * @param status - HTTP status code, e.g. `404`.
+ * @param options - Extra response metadata, e.g. `description` or `headers`.
+ *
+ * @example
+ * ```ts
+ * @Route('users')
+ * @ReturnsProblem(401)
+ * class UsersController {
+ *   @Get('{id}')
+ *   @Returns(200, UserSchema)
+ *   @ReturnsProblem(404, { description: 'No user with that id' })
+ *   get() {}
+ * }
+ * ```
+ */
+export function ReturnsProblem(
+  status: number,
+  options: ReturnsProblemOptions = {},
+): ClassDecorator & MethodDecorator {
+  return Returns(status, ProblemDetailsSchema, { ...options, mediaType: PROBLEM_MEDIA_TYPE });
 }
 
 /**

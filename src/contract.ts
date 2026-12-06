@@ -184,6 +184,8 @@ export const ContractBodySchema = z.object({
  */
 export const ContractResponseSchema = z.object({
   schema: SchemaNodeSchema.optional(),
+  /** Media type of the `schema` body; absent means `application/json`. */
+  mediaType: z.string().optional(),
   file: z.object({ contentType: z.string() }).optional(),
   sse: z.object({ schema: SchemaNodeSchema.optional() }).optional(),
   headers: z.record(z.string(), SchemaNodeSchema).optional(),
@@ -255,6 +257,9 @@ function contractResponse(decl: ResponseMetadata, convert: SchemaConverter): Con
     response.sse = decl.sse.eventSchema ? { schema: convert.toNode(decl.sse.eventSchema) } : {};
   } else if (decl.schema) {
     response.schema = convert.toNode(decl.schema);
+    if (decl.mediaType !== undefined && decl.mediaType !== 'application/json') {
+      response.mediaType = decl.mediaType;
+    }
   }
   if (decl.headers) {
     response.headers = Object.fromEntries(

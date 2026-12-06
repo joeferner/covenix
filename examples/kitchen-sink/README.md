@@ -12,7 +12,7 @@ this example does **not** compile — that is expected and fine for now.
 kitchen-sink/
   schemas/                 # node module #1 — shared Zod schemas only
     src/
-      common.ts            #   ErrorSchema, PaginationQuerySchema
+      common.ts            #   PaginationQuerySchema
       user.ts              #   User / CreateUser / UpdateUser / UserList
       auth.ts              #   Login / Token
       index.ts             #   re-exports
@@ -53,6 +53,7 @@ schema is just a value and works across module boundaries with no special wiring
 | `group('/v1', …)` versioning — every route mounts under `/v1`     | `api.ts`, `generate-swagger-static.ts`                       |
 | `@Req` / `@Res` escape hatch                                      | `HealthController.ts`                                        |
 | `new Covenix({ info })`, `register`, `mount`, `swagger`           | `api.ts`, `main.ts`, `generate-swagger.ts`                   |
-| `covenixErrorHandler()`                                           | `main.ts`                                                    |
+| `covenixErrorHandler({ all: true })` via `serve`                  | `main.ts`                                                    |
+| `@ReturnsProblem` — errors as `application/problem+json`          | `UsersController.ts`, `AuthController.ts`                    |
 | `http-errors` thrown from handlers                                | controllers + services                                       |
 | Named schemas via `.meta({ id })` → `#/components/schemas/*`      | `schemas/`                                                   |

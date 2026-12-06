@@ -1,6 +1,6 @@
 import { STATUS_CODES } from 'node:http';
 import type { ErrorRequestHandler, Request, RequestHandler, Response } from 'express';
-import type { ZodError } from 'zod';
+import { z, type ZodError } from 'zod';
 import type { Covenix } from './covenix.js';
 
 /**
@@ -109,6 +109,7 @@ export class SecurityError extends CovenixError {
 /**
  * An [RFC 9457](https://datatracker.ietf.org/doc/html/rfc9457) Problem Details
  * object — the default error body covenix emits (`application/problem+json`).
+ * {@link ProblemDetailsSchema} is its Zod schema.
  */
 export interface ProblemDetails {
   /** A URI identifying the problem type; `'about:blank'` means "see `title`". */
@@ -125,6 +126,40 @@ export interface ProblemDetails {
    */
   errors?: { path: PropertyKey[]; message: string }[];
 }
+
+/** The media type of a Problem Details body. */
+export const PROBLEM_MEDIA_TYPE = 'application/problem+json';
+
+/**
+ * Zod schema of the {@link ProblemDetails} body {@link covenixErrorHandler} sends,
+ * named `ProblemDetails` (`#/components/schemas/ProblemDetails`). Document error
+ * responses with it through {@link ReturnsProblem}.
+ */
+export const ProblemDetailsSchema = z
+  .object({
+    type: z
+      .string()
+      .describe('A URI identifying the problem type; `about:blank` means "see `title`".'),
+    title: z.string().describe('Short, human-readable summary of the problem type.'),
+    status: z.number().int().describe('HTTP status code.'),
+    detail: z
+      .string()
+      .optional()
+      .describe('Human-readable explanation specific to this occurrence of the problem.'),
+    errors: z
+      .array(
+        z.object({
+          path: z.array(z.union([z.string(), z.number()])),
+          message: z.string(),
+        }),
+      )
+      .optional()
+      .describe('Field-level validation errors.'),
+  })
+  .meta({
+    id: 'ProblemDetails',
+    description: 'An RFC 9457 Problem Details object.',
+  });
 
 /** Options for {@link covenixErrorHandler}. */
 export interface CovenixErrorHandlerOptions {
@@ -222,7 +257,7 @@ function foreignProblem(error: HttpErrorLike, status: number, res: Response): Pr
 
 /** Sends a Problem Details body with `Content-Type: application/problem+json`. */
 function sendProblem(res: Response, problem: ProblemDetails): void {
-  res.status(problem.status).type('application/problem+json').json(problem);
+  res.status(problem.status).type(PROBLEM_MEDIA_TYPE).json(problem);
 }
 
 /** Default {@link CovenixErrorHandlerOptions.onServerError}: log to stderr. */
