@@ -4,6 +4,17 @@
   "features": {
     "ghcr.io/devcontainers/features/github-cli:1": {}
   },
+  // Mount the project at the same path as on the host so Claude Code
+  // conversation history (keyed by project path) is shared with the host.
+  "workspaceMount": "source=${localWorkspaceFolder},target=${localWorkspaceFolder},type=bind",
+  "workspaceFolder": "${localWorkspaceFolder}",
+  // Share host credentials/state: SSH keys (git), gh login, Claude Code.
+  "mounts": [
+    "source=${localEnv:HOME}/.ssh,target=/home/node/.ssh,readonly,type=bind",
+    "source=${localEnv:HOME}/.config/gh,target=/home/node/.config/gh,type=bind",
+    "source=${localEnv:HOME}/.claude,target=/home/node/.claude,type=bind",
+    "source=${localEnv:HOME}/.claude.json,target=/home/node/.claude.json,type=bind"
+  ],
   "customizations": {
     "vscode": {
       "extensions": [
