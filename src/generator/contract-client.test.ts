@@ -12,6 +12,7 @@ import {
   Get,
   Params,
   Post,
+  Query,
   Returns,
   ReturnsFile,
   Route,
@@ -404,10 +405,11 @@ interface VClient {
  * Transpiles + imports the validating client. Written inside the repo so its
  * `import { z } from 'zod'` resolves to the project's node_modules.
  */
-async function instantiateValidating(
+async function instantiateValidating<T = VClient>(
   fakeFetch: (url: string, init: RequestInit) => Promise<Response>,
-): Promise<VClient> {
-  const js = ts.transpileModule(vClient, {
+  source: string = vClient,
+): Promise<T> {
+  const js = ts.transpileModule(source, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
   }).outputText;
   const dir = mkdtempSync(join(process.cwd(), 'covenix-vclient-'));
@@ -415,7 +417,7 @@ async function instantiateValidating(
   const file = join(dir, 'client.mjs');
   writeFileSync(file, js);
   const mod = (await import(pathToFileURL(file).href)) as {
-    createClient: (opts: unknown) => VClient;
+    createClient: (opts: unknown) => T;
   };
   return mod.createClient({ baseUrl: 'https://api.test', fetch: fakeFetch });
 }
@@ -456,5 +458,66 @@ describe("generateTypeScriptClient — validating ({ validate: 'zod' }) runtime"
       phase: 'request',
     });
     expect(fetched).toBe(false);
+  });
+});
+
+@Route('pages')
+class PagesController {
+  @Get()
+  @Query(z.object({ start: z.coerce.number().int().min(0) }))
+  @Returns(
+    200,
+    z
+      .object({ total: z.int(), step: z.number().multipleOf(0.5).gt(0).lt(10) })
+      .meta({ id: 'Page' }),
+  )
+  public list(): unknown {
+    return null;
+  }
+}
+
+describe('validating client — integer / multipleOf / exclusive-bound constraints', () => {
+  const source = generateTypeScriptClient(generateContract([PagesController]), { validate: 'zod' });
+
+  interface PagesClient {
+    list(args: { query: { start: number } }): Promise<unknown>;
+  }
+
+  it('emits .int(), .multipleOf(), .gt() and .lt()', () => {
+    expect(source).toContain('query: z.object({ start: z.number().int().min(0) })');
+    expect(source).toContain('total: z.number().int()');
+    expect(source).toContain('step: z.number().gt(0).lt(10).multipleOf(0.5)');
+  });
+
+  it('rejects a non-integer request input before sending', async () => {
+    let fetched = false;
+    const api = await instantiateValidating<PagesClient>(() => {
+      fetched = true;
+      return Promise.resolve(jsonResponse(200, { total: 1, step: 0.5 }));
+    }, source);
+    await expect(api.list({ query: { start: 1.5 } })).rejects.toMatchObject({
+      name: 'CovenixClientValidationError',
+      phase: 'request',
+    });
+    expect(fetched).toBe(false);
+  });
+
+  it('rejects a non-integer response value', async () => {
+    const api = await instantiateValidating<PagesClient>(
+      () => Promise.resolve(jsonResponse(200, { total: 1.5, step: 0.5 })),
+      source,
+    );
+    await expect(api.list({ query: { start: 0 } })).rejects.toMatchObject({
+      name: 'CovenixClientValidationError',
+      phase: 'response',
+    });
+  });
+
+  it('accepts valid integers and multiples', async () => {
+    const api = await instantiateValidating<PagesClient>(
+      () => Promise.resolve(jsonResponse(200, { total: 3, step: 2.5 })),
+      source,
+    );
+    await expect(api.list({ query: { start: 0 } })).resolves.toEqual({ total: 3, step: 2.5 });
   });
 });

@@ -171,6 +171,19 @@ The validating client:
 The default client is unchanged — validation is purely opt-in, and only the
 validating build pulls in `zod`.
 
+### What the regenerated schemas keep
+
+The client's schemas are rebuilt from the contract, not copied from your source,
+so they carry only what the contract can express: types, optionality, defaults,
+string formats / lengths / patterns, number constraints (`.int()`, `.min()` /
+`.max()`, `.gt()` / `.lt()`, `.multipleOf()`), and array lengths.
+
+**Custom refinements can't be carried over.** `.refine()`, `.superRefine()`,
+`.check()` with a custom function, and transforms are arbitrary code, so the
+validating client doesn't run them. Keep such checks on the **server** (where
+covenix always validates against your real schema); the client's validation is a
+fast, structural pre-check, not a replacement for it.
+
 ## What it does and doesn't do
 
 Being honest about the edges:

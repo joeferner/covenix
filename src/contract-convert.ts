@@ -63,6 +63,11 @@ function checkDefs(def: ZodDef): Record<string, unknown>[] {
     .filter((d): d is Record<string, unknown> => d !== undefined);
 }
 
+/** Whether a Zod number format (`safeint`, `int32`, `uint32`, …) is an integer one. */
+function isIntFormat(format: unknown): boolean {
+  return typeof format === 'string' && /int/i.test(format);
+}
+
 export class SchemaConverter {
   /** Named schemas collected during conversion, keyed by `.meta({ id })`. */
   public readonly schemas: Record<string, SchemaNode> = {};
@@ -193,12 +198,16 @@ export class SchemaConverter {
 
   private numberFields(def: ZodDef): NumberFields {
     const node: NumberFields = {};
-    if (def.format && /int/i.test(def.format)) {
+    // `z.int()` / `z.int32()` set the format on the def itself; `z.number().int()`
+    // instead adds a `number_format` check (format `safeint`) — read both.
+    if (isIntFormat(def.format)) {
       node.int = true;
     }
     for (const c of checkDefs(def)) {
       const value = c['value'];
-      if (c['check'] === 'greater_than' && typeof value === 'number') {
+      if (c['check'] === 'number_format' && isIntFormat(c['format'])) {
+        node.int = true;
+      } else if (c['check'] === 'greater_than' && typeof value === 'number') {
         if (c['inclusive']) {
           node.minimum = value;
         } else {

@@ -147,6 +147,22 @@ describe('schema-node fidelity', () => {
     expect(nodeOf(z.number().gt(0))).toEqual({ kind: 'number', exclusiveMinimum: 0 });
   });
 
+  it('captures .int() on z.number() (a number_format check, not a def format)', () => {
+    expect(nodeOf(z.number().int().min(0))).toEqual({ kind: 'number', int: true, minimum: 0 });
+    expect(nodeOf(z.int32())).toEqual({ kind: 'number', int: true });
+    expect(nodeOf(z.number())).toEqual({ kind: 'number' });
+  });
+
+  it('captures multipleOf and exclusive bounds', () => {
+    expect(nodeOf(z.number().multipleOf(0.5).gt(1).lt(9))).toEqual({
+      kind: 'number',
+      multipleOf: 0.5,
+      exclusiveMinimum: 1,
+      exclusiveMaximum: 9,
+    });
+    expect(nodeOf(z.int().positive())).toEqual({ kind: 'number', int: true, exclusiveMinimum: 0 });
+  });
+
   it('uses semantic kinds for date and file (not string)', () => {
     expect(nodeOf(z.date())).toEqual({ kind: 'date' });
     expect(nodeOf(z.file())).toEqual({ kind: 'file' });

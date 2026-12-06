@@ -75,7 +75,8 @@
           },
           "headers": {
             "X-Total-Count": {
-              "kind": "number"
+              "kind": "number",
+              "int": true
             }
           }
         }
@@ -316,7 +317,8 @@
             "properties": {
               "uploaded": {
                 "schema": {
-                  "kind": "number"
+                  "kind": "number",
+                  "int": true
                 }
               }
             },
@@ -654,7 +656,8 @@
         },
         "uptimeMs": {
           "schema": {
-            "kind": "number"
+            "kind": "number",
+            "int": true
           }
         }
       },
@@ -725,17 +728,20 @@
         },
         "page": {
           "schema": {
-            "kind": "number"
+            "kind": "number",
+            "int": true
           }
         },
         "limit": {
           "schema": {
-            "kind": "number"
+            "kind": "number",
+            "int": true
           }
         },
         "total": {
           "schema": {
-            "kind": "number"
+            "kind": "number",
+            "int": true
           }
         }
       },
@@ -747,6 +753,7 @@
         "page": {
           "schema": {
             "kind": "number",
+            "int": true,
             "minimum": 1
           },
           "default": 1
@@ -754,6 +761,7 @@
         "limit": {
           "schema": {
             "kind": "number",
+            "int": true,
             "minimum": 1,
             "maximum": 100
           },
@@ -767,7 +775,8 @@
       "properties": {
         "status": {
           "schema": {
-            "kind": "number"
+            "kind": "number",
+            "int": true
           }
         },
         "errors": {
@@ -812,7 +821,8 @@
         },
         "size": {
           "schema": {
-            "kind": "number"
+            "kind": "number",
+            "int": true
           }
         },
         "caption": {
@@ -907,7 +917,8 @@
         },
         "expiresIn": {
           "schema": {
-            "kind": "number"
+            "kind": "number",
+            "int": true
           }
         }
       },
