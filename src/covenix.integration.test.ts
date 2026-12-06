@@ -1183,8 +1183,8 @@ describe('serveDocs', () => {
     expect(html.status).toBe(200);
     expect(html.headers['content-type']).toContain('text/html');
     expect(html.text).toContain('id="api-reference"');
-    expect(html.text).toContain('data-url="/docs/openapi.json"');
-    expect(html.text).toContain('src="/docs/scalar.js"');
+    expect(html.text).toContain('data-url="./docs/openapi.json"');
+    expect(html.text).toContain('src="./docs/scalar.js"');
 
     const bundle = await request(app).get('/docs/scalar.js');
     expect(bundle.status).toBe(200);
@@ -1194,7 +1194,7 @@ describe('serveDocs', () => {
     const app = docsApp('/docs', { ui: 'swagger-ui' });
     const html = await request(app).get('/docs');
     expect(html.text).toContain('SwaggerUIBundle');
-    expect(html.text).toContain('"/docs/openapi.json"');
+    expect(html.text).toContain('"./docs/openapi.json"');
 
     const js = await request(app).get('/docs/assets/swagger-ui-bundle.js');
     expect(js.status).toBe(200);
@@ -1204,7 +1204,7 @@ describe('serveDocs', () => {
   it('serves the Redoc UI + its self-hosted bundle', async () => {
     const app = docsApp('/docs', { ui: 'redoc' });
     const html = await request(app).get('/docs');
-    expect(html.text).toContain('<redoc spec-url="/docs/openapi.json">');
+    expect(html.text).toContain('<redoc spec-url="./docs/openapi.json">');
 
     const js = await request(app).get('/docs/redoc.standalone.js');
     expect(js.status).toBe(200);
@@ -1224,6 +1224,72 @@ describe('serveDocs', () => {
       '/docs/openapi.json',
     );
     expect((res.body as { openapi: string }).openapi).toBe('3.0.3');
+  });
+});
+
+describe('mount + serveDocs on an express.Router under a prefix', () => {
+  function prefixedApp(options?: Parameters<Covenix['serveDocs']>[2]): express.Express {
+    const app = express();
+    const router = express.Router();
+    const api = new Covenix({ info: { title: 'Docs API', version: '1.0.0' } });
+    api.register(new HelloController());
+    api.mount(router);
+    api.serveDocs(router, '/docs', options);
+    app.use('/prefix', router);
+    return app;
+  }
+
+  /** The `src`/`href`/`data-url`/`spec-url`/`url:` values in a docs page. */
+  function pageUrls(html: string): string[] {
+    const attrs = [...html.matchAll(/(?:src|href|data-url|spec-url)="([^"]+)"/g)].map((m) => m[1]!);
+    const swagger = [...html.matchAll(/url:"([^"]+)"/g)].map((m) => m[1]!);
+    return [...attrs, ...swagger];
+  }
+
+  /** Resolves each page URL like a browser would and fetches it. */
+  async function expectUrlsResolve(app: express.Express, pagePath: string): Promise<void> {
+    const html = await request(app).get(pagePath);
+    expect(html.status).toBe(200);
+    const urls = pageUrls(html.text);
+    expect(urls.length).toBeGreaterThan(0);
+    for (const url of urls) {
+      const resolved = new URL(url, `http://localhost${pagePath}`);
+      expect(resolved.pathname.startsWith('/prefix/docs/')).toBe(true);
+      const res = await request(app).get(resolved.pathname);
+      expect(res.status, `${url} from ${pagePath}`).toBe(200);
+    }
+  }
+
+  it('serves the routes under the prefix', async () => {
+    const res = await request(prefixedApp()).get('/prefix/hello');
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ message: 'hello world' });
+  });
+
+  it('keeps the prefix out of the spec paths', async () => {
+    const res = await request(prefixedApp()).get('/prefix/docs/openapi.json');
+    expect(res.status).toBe(200);
+    expect(Object.keys((res.body as { paths: object }).paths)).toEqual(['/hello']);
+  });
+
+  for (const ui of ['scalar', 'swagger-ui', 'redoc'] as const) {
+    it(`${ui}: page URLs resolve under the prefix, with and without a trailing slash`, async () => {
+      const app = prefixedApp({ ui });
+      await expectUrlsResolve(app, '/prefix/docs');
+      await expectUrlsResolve(app, '/prefix/docs/');
+      await expectUrlsResolve(app, '/prefix/docs?x=1');
+    });
+  }
+
+  it('resolves URLs for docs mounted at the router root', async () => {
+    const app = express();
+    const router = express.Router();
+    const api = new Covenix({ info: { title: 'Docs API', version: '1.0.0' } });
+    api.register(new HelloController());
+    api.serveDocs(router, '/');
+    app.use('/prefix/docs', router);
+    await expectUrlsResolve(app, '/prefix/docs');
+    await expectUrlsResolve(app, '/prefix/docs/');
   });
 });
 

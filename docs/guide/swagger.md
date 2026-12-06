@@ -50,6 +50,30 @@ api.serveDocs(app, '/docs', { ui: 'scalar', cdn: true }); // no peer dep needed
 `specVersion` is honored too (`{ specVersion: '3.0' }`), so the browsable spec
 matches whatever your clients consume.
 
+### Under a base path known at runtime
+
+`mount()` and `serveDocs()` accept an `express.Router()` as well as an app. Use
+one when the API sits below a prefix that only the deployment knows, such as an
+app behind a reverse proxy at `/redis/`. Putting the prefix into `@Route` paths
+would also put it into the OpenAPI paths and the generated client. With a
+Router, the spec keeps its paths (`/api/v3/...`), and `servers` tells clients
+where the API lives:
+
+```typescript
+const api = new Covenix({ info, servers: [{ url: urlPrefix }] });
+api.register(new UsersController());
+
+const router = express.Router();
+api.mount(router);
+api.serveDocs(router); // page at `${urlPrefix}/docs`
+app.use(urlPrefix, router);
+```
+
+The docs page refers to the spec and its assets by URLs relative to the page
+(for example `./docs/openapi.json`), so it works wherever the router is
+mounted, at both `/docs` and `/docs/`, and also behind a proxy that strips the
+prefix before the request reaches Express.
+
 ## Static generation — no instances required
 
 Swagger is derived entirely from class-level metadata, so if you only need the

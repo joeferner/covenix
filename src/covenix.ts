@@ -1,4 +1,4 @@
-import type { Express, NextFunction, Request, RequestHandler, Response } from 'express';
+import type { IRouter, NextFunction, Request, RequestHandler, Response } from 'express';
 import type { ZodType } from 'zod';
 import {
   getParams,
@@ -821,16 +821,21 @@ export class Covenix {
   }
 
   /**
-   * Mounts a documentation UI (and the spec it renders) onto an Express app. The
-   * UI HTML is served at `path` and the spec at `${path}/openapi.json`.
+   * Mounts a documentation UI (and the spec it renders) onto an Express app or
+   * router. The UI HTML is served at `path` and the spec at
+   * `${path}/openapi.json`.
+   *
+   * The page loads the spec and its assets by URLs relative to itself, so it
+   * also works on an `express.Router()` mounted under a prefix that is only
+   * known at runtime (`app.use(urlPrefix, router)`).
    *
    * By default the assets are self-hosted from the chosen UI's package (an
    * optional peer dependency: `@scalar/api-reference` for `'scalar'`,
    * `swagger-ui-dist` for `'swagger-ui'`, `redoc` for `'redoc'`) — install the
    * one you use, or pass `{ cdn: true }` to load it from a CDN instead.
    *
-   * @param app - The Express application to mount onto.
-   * @param path - Mount path for the UI. Defaults to `'/docs'`.
+   * @param router - The Express app or `express.Router()` to mount onto.
+   * @param path - Mount path for the UI, relative to `router`. Defaults to `'/docs'`.
    * @param options - UI choice, `cdn`, `specVersion`, `title`.
    * @returns This instance, for chaining.
    *
@@ -838,9 +843,13 @@ export class Covenix {
    * ```ts
    * api.serveDocs(app);                          // Scalar at /docs
    * api.serveDocs(app, '/docs', { ui: 'swagger-ui' });
+   *
+   * const router = express.Router();
+   * api.serveDocs(router);                       // Scalar at /redis/docs
+   * app.use('/redis', router);
    * ```
    */
-  public serveDocs(app: Express, path = '/docs', options: ServeDocsOptions = {}): this {
+  public serveDocs(router: IRouter, path = '/docs', options: ServeDocsOptions = {}): this {
     const specOptions: { specVersion?: SpecVersion; schemas?: ZodType[] } = {};
     if (options.specVersion) {
       specOptions.specVersion = options.specVersion;
@@ -848,18 +857,23 @@ export class Covenix {
     if (options.schemas) {
       specOptions.schemas = options.schemas;
     }
-    mountDocs(app, path, () => this.swagger(specOptions), options);
+    mountDocs(router, path, () => this.swagger(specOptions), options);
     return this;
   }
 
   /**
    * Walks every registered controller's metadata and binds its routes (with
-   * validation middleware) onto the Express app.
+   * validation middleware) onto an Express app or router.
    *
-   * @param app - The Express application to register routes on.
+   * Pass an `express.Router()` to serve the routes under a base path that
+   * shouldn't appear in the OpenAPI paths or the generated client (for example
+   * a reverse-proxy prefix only known at runtime): `api.mount(router)` then
+   * `app.use(urlPrefix, router)`.
+   *
+   * @param router - The Express app or `express.Router()` to register routes on.
    * @returns This instance, for chaining.
    */
-  public mount(app: Express): this {
+  public mount(router: IRouter): this {
     for (const { instance, prefix: basePrefix } of this.controllers) {
       const proto = Object.getPrototypeOf(instance) as object;
       // Registration base path (e.g. `/v1`) in front of the controller's @Route.
@@ -885,7 +899,7 @@ export class Covenix {
         if (fileFields.length > 0) {
           middlewares.push(this.multipartMiddleware(fileFields));
         }
-        app[route.method](path, ...middlewares, this.makeHandler(instance, proto, route));
+        router[route.method](path, ...middlewares, this.makeHandler(instance, proto, route));
       }
     }
     return this;
