@@ -74,6 +74,54 @@ The docs page refers to the spec and its assets by URLs relative to the page
 mounted, at both `/docs` and `/docs/`, and also behind a proxy that strips the
 prefix before the request reaches Express.
 
+### Content Security Policy
+
+The docs page has no inline scripts. Swagger UI and Redoc start from a small
+`init.js` served next to the page, which reads the spec URL from its
+`data-url` attribute. Scalar reads its settings from an empty
+`<script id="api-reference" data-url="...">` element that runs no code. So
+self-hosted docs work with `script-src 'self'`.
+
+For a nonce-based policy (`script-src 'nonce-...' 'strict-dynamic'`, where
+browsers ignore `'self'`), pass the request's nonce:
+
+```typescript
+api.serveDocs(app, '/docs', { nonce: (_req, res) => res.locals.cspNonce as string });
+```
+
+The nonce goes on every `<script>` and `<link rel="stylesheet">` tag of the
+page. Scalar also gets it through `<meta property="csp-nonce">`, and Redoc
+through its `nonce` option. Both put it on the `<style>` elements they inject.
+
+The UIs themselves need more than `script-src`. The table below lists what we
+found by reading the bundled packages (`@scalar/api-reference` 1.60,
+`swagger-ui-dist` 5.32, `redoc` 2.5). It was **not** tested in a browser
+against a live policy, so check your browser console for violations:
+
+| UI         | Directive                                | Why                                                                                                                                                                                                                                                                 |
+| ---------- | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| all        | `connect-src 'self'`                     | The UI fetches `openapi.json`. "Try it" requests also need the origins of your `servers`.                                                                                                                                                                           |
+| scalar     | `style-src 'unsafe-inline'` or the nonce | Injects a `<style id="scalar-style">` element. It takes its nonce from `<meta property="csp-nonce">`.                                                                                                                                                               |
+| scalar     | `img-src data:`                          | Its CSS uses `data:image/svg+xml` URLs for icons (`mask-image`).                                                                                                                                                                                                    |
+| scalar     | `worker-src blob:`                       | The bundle creates a module Worker from a `blob:` URL. We didn't trace which feature uses it.                                                                                                                                                                       |
+| scalar     | `font-src https://fonts.scalar.com`      | With `withDefaultFonts` on (Scalar's default), it loads Inter and a mono font from there.                                                                                                                                                                           |
+| scalar     | `connect-src` for `*.scalar.com`         | The bundle's defaults point at `proxy.scalar.com` (proxy for "Try it" requests to non-local URLs), `api.scalar.com`, `registry.scalar.com` and `dashboard.scalar.com`, and it has a `telemetry` option that defaults to on. We didn't trace when each is contacted. |
+| swagger-ui | `img-src data:`                          | `swagger-ui.css` uses `data:` SVG, PNG and JPEG images.                                                                                                                                                                                                             |
+| redoc      | `style-src 'unsafe-inline'` or the nonce | styled-components injects `<style>` elements. They carry Redoc's `nonce` option, which covenix passes.                                                                                                                                                              |
+| redoc      | `worker-src blob:`                       | The search index runs in a Worker created from a `blob:` URL.                                                                                                                                                                                                       |
+
+We found no `eval` in the Scalar bundle. Swagger UI and Redoc contain
+`Function("return this")()` only as a fallback for finding the global object,
+inside a `try`. A blocked call is caught, but it can still log a CSP violation.
+Redoc also bundles Ajv, which compiles JSON schemas with `new Function`. We
+couldn't tell from the bundle whether that code runs while rendering a spec.
+If your console shows `unsafe-eval` violations from Redoc, that is the likely
+source. We didn't check whether Swagger UI's markdown rendering produces
+`style` attributes that `style-src` would block.
+
+`{ cdn: true }` additionally needs `https://cdn.jsdelivr.net` in `script-src`
+(and in `style-src` for Swagger UI's CSS).
+
 ## Static generation — no instances required
 
 Swagger is derived entirely from class-level metadata, so if you only need the
