@@ -33,6 +33,11 @@ export interface PaginationQuery {
   limit: number;
 }
 
+export interface PaginationQueryInput {
+  page?: number;
+  limit?: number;
+}
+
 export interface Error {
   status: number;
   errors: Array<{ path: Array<string>; message: string }>;
@@ -293,11 +298,11 @@ export interface Client {
   };
   users: {
     /** List users (paginated) */
-    list: { (args?: { query?: PaginationQuery; headers?: Record<string, string> }): Promise<UserList>; raw(args?: { query?: PaginationQuery; headers?: Record<string, string> }): Promise<{ status: 200; body: UserList; headers: Headers }> };
+    list: { (args?: { query?: PaginationQueryInput; headers?: Record<string, string> }): Promise<UserList>; raw(args?: { query?: PaginationQueryInput; headers?: Record<string, string> }): Promise<{ status: 200; body: UserList; headers: Headers }> };
     /** Fetch a single user by id */
     get: { (args: { params: { id: string }; headers?: Record<string, string> }): Promise<User>; raw(args: { params: { id: string }; headers?: Record<string, string> }): Promise<{ status: 200; body: User; headers: Headers } | { status: 404; body: Error; headers: Headers }> };
     /** List users related to a given user (paginated) */
-    related: { (args: { params: { id: string }; query?: PaginationQuery; headers?: Record<string, string> }): Promise<UserList>; raw(args: { params: { id: string }; query?: PaginationQuery; headers?: Record<string, string> }): Promise<{ status: 200; body: UserList; headers: Headers } | { status: 404; body: Error; headers: Headers }> };
+    related: { (args: { params: { id: string }; query?: PaginationQueryInput; headers?: Record<string, string> }): Promise<UserList>; raw(args: { params: { id: string }; query?: PaginationQueryInput; headers?: Record<string, string> }): Promise<{ status: 200; body: UserList; headers: Headers } | { status: 404; body: Error; headers: Headers }> };
     /**
      * Avatar URL for a user (no method-level schema on this route)
      *

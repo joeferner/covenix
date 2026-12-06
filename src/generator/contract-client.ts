@@ -1,6 +1,7 @@
 import type {
   ContractOperation,
   ContractResponse,
+  PropertyNode,
   SchemaNode,
   CovenixContract,
 } from '../contract.js';
@@ -27,9 +28,20 @@ export interface GenerateClientOptions {
  * Generation context. Set once at the start of {@link generateTypeScriptClient}
  * (the build is synchronous, so this is safe) and read by the type emitters —
  * chiefly so `z.date()` renders as `Date` in a validating client and `string`
- * otherwise.
+ * otherwise, and so input-side refs resolve to their `…Input` variant.
  */
-let GEN: { validate: ClientValidation } = { validate: false };
+let GEN: { validate: ClientValidation; inputNames: Map<string, string> } = {
+  validate: false,
+  inputNames: new Map(),
+};
+
+/**
+ * Which side of a schema a type describes. `output` is what the server sends
+ * (and what a parsed value looks like, with defaults filled in); `input` is what
+ * a caller may send in a request (a field with a default may be omitted). The
+ * same split as `z.output` / `z.input` and `z.toJSONSchema(s, { io })`.
+ */
+type Io = 'input' | 'output';
 
 /**
  * Generates a **standalone** TypeScript client from a {@link CovenixContract}. The
@@ -56,7 +68,7 @@ export function generateTypeScriptClient(
   contract: CovenixContract,
   options: GenerateClientOptions = {},
 ): string {
-  GEN = { validate: options.validate ?? false };
+  GEN = { validate: options.validate ?? false, inputNames: inputTypeNames(contract) };
   const validate = GEN.validate === 'zod';
   const { root, groups } = groupOperations(contract.operations);
   const header =
@@ -118,11 +130,12 @@ function groupKey(tag: string): string {
 // Schema node → TypeScript type
 // ---------------------------------------------------------------------------
 
-/** Renders a schema node as a TypeScript type expression. */
-function tsType(node: SchemaNode): string {
+/** Renders a schema node as a TypeScript type expression for the given side. */
+function tsType(node: SchemaNode, io: Io = 'output'): string {
+  const t = (child: SchemaNode): string => tsType(child, io);
   switch (node.kind) {
     case 'ref':
-      return node.id;
+      return io === 'input' ? (GEN.inputNames.get(node.id) ?? node.id) : node.id;
     case 'string':
       return 'string';
     case 'number':
@@ -147,28 +160,34 @@ function tsType(node: SchemaNode): string {
     case 'enum':
       return node.values.length ? node.values.map((v) => JSON.stringify(v)).join(' | ') : 'never';
     case 'array':
-      return `Array<${tsType(node.element)}>`;
+      return `Array<${t(node.element)}>`;
     case 'tuple': {
-      const items = node.items.map(tsType);
+      const items = node.items.map(t);
       if (node.rest) {
-        items.push(`...Array<${tsType(node.rest)}>`);
+        items.push(`...Array<${t(node.rest)}>`);
       }
       return `[${items.join(', ')}]`;
     }
     case 'union':
     case 'discriminatedUnion':
-      return node.variants.length ? `(${node.variants.map(tsType).join(' | ')})` : 'never';
+      return node.variants.length ? `(${node.variants.map(t).join(' | ')})` : 'never';
     case 'record':
-      return `Record<${tsType(node.key)}, ${tsType(node.value)}>`;
+      return `Record<${t(node.key)}, ${t(node.value)}>`;
     case 'nullable':
-      return `${tsType(node.inner)} | null`;
+      return `${t(node.inner)} | null`;
     case 'optional':
-      return `${tsType(node.inner)} | undefined`;
+      return `${t(node.inner)} | undefined`;
     case 'default':
-      return tsType(node.inner);
+      // The default fills a missing value in, so only the input side may omit it.
+      return io === 'input' ? `${t(node.inner)} | undefined` : t(node.inner);
     case 'object':
-      return objectType(node);
+      return objectType(node, io);
   }
+}
+
+/** Whether a property may be omitted on the given side (a default makes it optional for input). */
+function isOptionalProp(prop: PropertyNode, io: Io): boolean {
+  return prop.optional === true || (io === 'input' && prop.default !== undefined);
 }
 
 /** Renders a literal value as a TypeScript literal type. */
@@ -177,12 +196,13 @@ function literalType(value: string | number | boolean | null): string {
 }
 
 /** Renders an object node as a TypeScript object type (`{ a: T; b?: U }`). */
-function objectType(node: Extract<SchemaNode, { kind: 'object' }>): string {
+function objectType(node: Extract<SchemaNode, { kind: 'object' }>, io: Io): string {
   const members = Object.entries(node.properties).map(
-    ([name, prop]) => `${propKey(name)}${prop.optional ? '?' : ''}: ${tsType(prop.schema)}`,
+    ([name, prop]) =>
+      `${propKey(name)}${isOptionalProp(prop, io) ? '?' : ''}: ${tsType(prop.schema, io)}`,
   );
   if (node.additionalProperties) {
-    members.push(`[key: string]: ${tsType(node.additionalProperties)}`);
+    members.push(`[key: string]: ${tsType(node.additionalProperties, io)}`);
   }
   return members.length ? `{ ${members.join('; ')} }` : 'Record<string, never>';
 }
@@ -231,23 +251,158 @@ function jsdoc(
 }
 
 /** A named object schema as a JSDoc'd `export interface` (one member per line). */
-function emitInterface(id: string, node: Extract<SchemaNode, { kind: 'object' }>): string {
-  const members = Object.entries(node.properties).map(([name, prop]) => {
+function emitInterface(
+  name: string,
+  node: Extract<SchemaNode, { kind: 'object' }>,
+  io: Io,
+): string {
+  const members = Object.entries(node.properties).map(([key, prop]) => {
     const doc = jsdoc('  ', { summary: prop.description });
-    return `${doc}  ${propKey(name)}${prop.optional ? '?' : ''}: ${tsType(prop.schema)};`;
+    const optional = isOptionalProp(prop, io) ? '?' : '';
+    return `${doc}  ${propKey(key)}${optional}: ${tsType(prop.schema, io)};`;
   });
   if (node.additionalProperties) {
-    members.push(`  [key: string]: ${tsType(node.additionalProperties)};`);
+    members.push(`  [key: string]: ${tsType(node.additionalProperties, io)};`);
   }
-  return `${jsdoc('', { description: node.description })}export interface ${id} {\n${members.join('\n')}\n}`;
+  return `${jsdoc('', { description: node.description })}export interface ${name} {\n${members.join('\n')}\n}`;
 }
 
-/** `export interface`/`export type` declarations for the contract's named schemas. */
+/** One named schema as an `export interface` (objects) or `export type`. */
+function emitSchema(name: string, node: SchemaNode, io: Io): string {
+  return node.kind === 'object'
+    ? emitInterface(name, node, io)
+    : `export type ${name} = ${tsType(node, io)};`;
+}
+
+/**
+ * `export interface`/`export type` declarations for the contract's named schemas,
+ * each followed by its `…Input` variant when it has one (see {@link inputTypeNames}).
+ */
 function emitSchemas(schemas: Record<string, SchemaNode>): string {
-  const decls = Object.entries(schemas).map(([id, node]) =>
-    node.kind === 'object' ? emitInterface(id, node) : `export type ${id} = ${tsType(node)};`,
-  );
+  const decls = Object.entries(schemas).flatMap(([id, node]) => {
+    const output = emitSchema(id, node, 'output');
+    const inputName = GEN.inputNames.get(id);
+    return inputName ? [output, emitSchema(inputName, node, 'input')] : [output];
+  });
   return decls.join('\n\n');
+}
+
+// ---------------------------------------------------------------------------
+// Input variants of named schemas
+// ---------------------------------------------------------------------------
+
+/** The direct child nodes of a schema node (refs are not followed). */
+function childNodes(node: SchemaNode): SchemaNode[] {
+  switch (node.kind) {
+    case 'object':
+      return [
+        ...Object.values(node.properties).map((p) => p.schema),
+        ...(node.additionalProperties ? [node.additionalProperties] : []),
+      ];
+    case 'array':
+      return [node.element];
+    case 'tuple':
+      return [...node.items, ...(node.rest ? [node.rest] : [])];
+    case 'union':
+    case 'discriminatedUnion':
+      return node.variants;
+    case 'record':
+      return [node.key, node.value];
+    case 'nullable':
+    case 'optional':
+    case 'default':
+      return [node.inner];
+    default:
+      return [];
+  }
+}
+
+/**
+ * Whether a node's input type differs from its output type: it holds a default
+ * (a defaulted, otherwise-required property or a `default` node), or refers to a
+ * named schema already known to differ.
+ */
+function inputDiffers(node: SchemaNode, differing: Set<string>): boolean {
+  if (node.kind === 'ref') {
+    return differing.has(node.id);
+  }
+  if (node.kind === 'default') {
+    return true;
+  }
+  if (
+    node.kind === 'object' &&
+    Object.values(node.properties).some((p) => p.default !== undefined && !p.optional)
+  ) {
+    return true;
+  }
+  return childNodes(node).some((child) => inputDiffers(child, differing));
+}
+
+/**
+ * Decides which named schemas get a separate `…Input` type (e.g. `KeyRefInput`)
+ * for request inputs, mapping schema id to input type name. A schema gets one
+ * only when **both** hold, so clients where nothing differs stay unchanged:
+ *
+ * - its input type differs from its output type, either directly (a defaulted
+ *   field is optional on input) or through a named child that differs; and
+ * - it is reachable from a request input the client types (`params`, `query`,
+ *   `body`), directly or nested inside another named schema.
+ *
+ * Input variants reference the input variants of their children, so nesting
+ * stays consistent. A name already taken by another schema gets a numeric suffix.
+ */
+function inputTypeNames(contract: CovenixContract): Map<string, string> {
+  const { schemas } = contract;
+
+  // Fixed point: a schema differs if its own node does, given the ones found so far.
+  const differing = new Set<string>();
+  for (let changed = true; changed; ) {
+    changed = false;
+    for (const [id, node] of Object.entries(schemas)) {
+      if (!differing.has(id) && inputDiffers(node, differing)) {
+        differing.add(id);
+        changed = true;
+      }
+    }
+  }
+  if (differing.size === 0) {
+    return new Map();
+  }
+
+  // Named schemas reachable from the request inputs the client types.
+  const reachable = new Set<string>();
+  const visit = (node: SchemaNode): void => {
+    if (node.kind === 'ref') {
+      const target = schemas[node.id];
+      if (target && !reachable.has(node.id)) {
+        reachable.add(node.id);
+        visit(target);
+      }
+      return;
+    }
+    childNodes(node).forEach(visit);
+  };
+  for (const op of contract.operations) {
+    for (const input of [op.params, op.query, op.body?.schema]) {
+      if (input) {
+        visit(input);
+      }
+    }
+  }
+
+  const taken = new Set(Object.keys(schemas));
+  const names = new Map<string, string>();
+  for (const id of Object.keys(schemas)) {
+    if (differing.has(id) && reachable.has(id)) {
+      let name = `${id}Input`;
+      for (let n = 2; taken.has(name); n++) {
+        name = `${id}Input${n}`;
+      }
+      taken.add(name);
+      names.set(id, name);
+    }
+  }
+  return names;
 }
 
 // ---------------------------------------------------------------------------
@@ -258,26 +413,27 @@ function emitSchemas(schemas: Record<string, SchemaNode>): string {
 function argsType(op: ContractOperation): { type: string; optional: boolean } {
   const members: string[] = [];
   let required = false;
+  // Request inputs use input types: a field with a default may be omitted.
   if (op.params) {
-    members.push(`params: ${tsType(op.params)}`);
+    members.push(`params: ${tsType(op.params, 'input')}`);
     required = true;
   }
   if (op.query) {
     const queryRequired = op.query.kind === 'object' && hasRequiredProp(op.query);
-    members.push(`query${queryRequired ? '' : '?'}: ${tsType(op.query)}`);
+    members.push(`query${queryRequired ? '' : '?'}: ${tsType(op.query, 'input')}`);
     required ||= queryRequired;
   }
   if (op.body) {
-    members.push(`body: ${tsType(op.body.schema)}`);
+    members.push(`body: ${tsType(op.body.schema, 'input')}`);
     required = true;
   }
   members.push('headers?: Record<string, string>');
   return { type: `{ ${members.join('; ')} }`, optional: !required };
 }
 
-/** Whether an object node has at least one required (non-optional) property. */
+/** Whether an object node has at least one property a caller must send. */
 function hasRequiredProp(node: Extract<SchemaNode, { kind: 'object' }>): boolean {
-  return Object.values(node.properties).some((p) => !p.optional);
+  return Object.values(node.properties).some((p) => !isOptionalProp(p, 'input'));
 }
 
 /** The body type of a single response (`Blob` for files, async iterable for SSE). */
