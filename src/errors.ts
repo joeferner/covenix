@@ -1,7 +1,6 @@
 import { STATUS_CODES } from 'node:http';
 import type { ErrorRequestHandler, Request, RequestHandler, Response } from 'express';
 import { z, type ZodError } from 'zod';
-import type { Covenix } from './covenix.js';
 
 /**
  * Base class for the errors covenix raises. Carries the HTTP `status`; subclasses
@@ -290,8 +289,8 @@ function logServerError(error: unknown, req: Request): void {
  *
  * @example
  * ```ts
- * api.mount(app);
- * app.use('/api', covenixNotFound({ api }), covenixErrorHandler({ all: true }));
+ * api.mount(app, { methodNotAllowed: true });
+ * app.use('/api', covenixNotFound(), covenixErrorHandler({ all: true }));
  * ```
  *
  * @param options - `all` to render every error, a `formatError` override
@@ -333,93 +332,25 @@ export function covenixErrorHandler(options: CovenixErrorHandlerOptions = {}): E
   };
 }
 
-/** Options for {@link covenixNotFound}. */
-export interface CovenixNotFoundOptions {
-  /**
-   * The {@link Covenix} instance whose routes are mounted. When given, a request
-   * for a known path with a method that path doesn't support gets a `405` with an
-   * `Allow` header instead of a `404` (and an `OPTIONS` request for it a `204`
-   * with `Allow`). The full request path (`req.originalUrl`) is compared with the
-   * paths `mount` registered, so this assumes `mount` was called on the app that
-   * receives the request rather than on a sub-app mounted under a path.
-   */
-  api?: Covenix;
-}
-
-/** A registered path as a matcher, with the methods it answers. */
-interface PathEntry {
-  pattern: RegExp;
-  methods: Set<string>;
-}
-
-/** Compiles an Express path from `mount` (`/users/:id`) into a matcher. */
-function pathPattern(path: string): RegExp {
-  const source = path
-    .replace(/\/$/, '')
-    .split(/(:[A-Za-z_$][\w$]*)/)
-    .map((part, i) => (i % 2 === 1 ? '[^/]+' : part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
-    .join('');
-  // Like Express: case-insensitive, with an optional trailing slash.
-  return new RegExp(`^${source}/?$`, 'i');
-}
-
-/** Groups the routes of a {@link Covenix} by path. */
-function buildPathTable(api: Covenix): PathEntry[] {
-  const byPath = new Map<string, Set<string>>();
-  for (const { method, path } of api.listRoutes()) {
-    const methods = byPath.get(path) ?? new Set<string>();
-    methods.add(method.toUpperCase());
-    if (method === 'get') {
-      // Express answers HEAD with the GET route.
-      methods.add('HEAD');
-    }
-    byPath.set(path, methods);
-  }
-  return [...byPath].map(([path, methods]) => ({ pattern: pathPattern(path), methods }));
-}
-
 /**
  * Optional convenience middleware that answers every request reaching it with a
  * `404` Problem Details response (`application/problem+json`). Mount it after
  * your routes, scoped to the API prefix, so unknown API paths don't fall through
  * to Express's HTML page while the rest of the app is left alone.
  *
- * Pass `api` to answer a known path requested with an unsupported method with a
- * `405` and an `Allow` header.
+ * For a `405` with `Allow` on a known path requested with an unsupported method,
+ * mount the API with `api.mount(router, { methodNotAllowed: true })`.
  *
  * @example
  * ```ts
- * api.mount(app);
- * app.use('/api', covenixNotFound({ api }), covenixErrorHandler({ all: true }));
+ * api.mount(app, { methodNotAllowed: true });
+ * app.use('/api', covenixNotFound(), covenixErrorHandler({ all: true }));
  * ```
  *
- * @param options - Optional `api`, to tell unknown paths from unsupported methods.
  * @returns An Express middleware.
  */
-export function covenixNotFound(options: CovenixNotFoundOptions = {}): RequestHandler {
-  const { api } = options;
-  let table: PathEntry[] | undefined;
-  return (req, res) => {
-    if (api) {
-      // Built on first use, so routes registered after this call still count.
-      table ??= buildPathTable(api);
-      const path = req.originalUrl.split('?')[0] ?? '';
-      const allowed = new Set<string>();
-      for (const entry of table) {
-        if (entry.pattern.test(path)) {
-          entry.methods.forEach((method) => allowed.add(method));
-        }
-      }
-      if (allowed.size > 0) {
-        res.set('Allow', [...allowed].sort().join(', '));
-        if (req.method === 'OPTIONS') {
-          res.status(204).end();
-          return;
-        }
-        sendProblem(res, plainProblem(405));
-        return;
-      }
-    }
+export function covenixNotFound(): RequestHandler {
+  return (_req, res) => {
     sendProblem(res, plainProblem(404));
   };
 }

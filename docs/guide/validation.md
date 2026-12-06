@@ -154,8 +154,8 @@ to the API prefix, after your routes:
 import { covenixErrorHandler, covenixNotFound } from 'covenix';
 
 app.use(express.json());
-api.mount(app); // routes under /api
-app.use('/api', covenixNotFound({ api }), covenixErrorHandler({ all: true }));
+api.mount(app, { methodNotAllowed: true }); // routes under /api
+app.use('/api', covenixNotFound(), covenixErrorHandler({ all: true }));
 ```
 
 With `all`, an error that isn't a `CovenixError` is rendered like this:
@@ -171,11 +171,19 @@ With `all`, an error that isn't a `CovenixError` is rendered like this:
 `formatError` still applies only to `CovenixError`s.
 
 `covenixNotFound()` answers every request that reaches it with a `404` problem.
-Given the `Covenix` instance (`{ api }`), it answers a known path requested with
-an unsupported method with a `405` and an `Allow` header instead (and an
-`OPTIONS` request for it with a `204` and `Allow`). Because both are scoped to
-`/api`, the rest of the app (legacy routes, a SPA, its own error pages) is left
-alone.
+Because both are scoped to `/api`, the rest of the app (legacy routes, a SPA, its
+own error pages) is left alone.
+
+`mount(app, { methodNotAllowed: true })` answers a known path requested with an
+unsupported method with a `405` and an `Allow` header (rendered by
+`covenixErrorHandler`), and an `OPTIONS` request for it with a `204` and `Allow`.
+Express matches the paths, so this also works for an API mounted on a router
+below a prefix (`api.mount(router, { methodNotAllowed: true })`,
+`app.use(urlPrefix, router)`). It's off by default because, once on, a route
+registered on the same app or router _after_ `mount` for one of these paths (with
+another method) is no longer reached: register such routes before `mount`.
+`Allow` lists only the covenix routes' methods.
 
 With [`toExpress`](/api/functions/toExpress), pass the handler options as
-`errorHandler: { all: true }`.
+`errorHandler: { all: true }` and the mount options as
+`mount: { methodNotAllowed: true }`.

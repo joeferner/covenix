@@ -4,7 +4,6 @@ import {
   getParams,
   getPrefix,
   getRoutes,
-  type HttpMethod,
   type ParamMetadata,
   type ResponseMetadata,
   type RouteMetadata,
@@ -18,7 +17,7 @@ import { openAsBlob } from 'node:fs';
 import { resolve as resolvePath } from 'node:path';
 import multer, { MulterError, type Multer, type Options } from 'multer';
 import contentDisposition from 'content-disposition';
-import { ResponseValidationError, SecurityError, ValidationError } from './errors.js';
+import { CovenixError, ResponseValidationError, SecurityError, ValidationError } from './errors.js';
 import { FileResponse } from './file-response.js';
 import { RangeFileResponse, type RangeBody, type RangePathBody } from './range-file-response.js';
 import { HttpResponse } from './http-response.js';
@@ -715,6 +714,54 @@ async function buildArgs(
   return args;
 }
 
+/** Options for {@link Covenix.mount}. */
+export interface MountOptions {
+  /**
+   * Answer a registered path requested with a method it doesn't support with a
+   * `405` and an `Allow` header (via `next(err)`, so `covenixErrorHandler`
+   * renders it), and an `OPTIONS` request for it with a `204` and `Allow`.
+   * Express does the path matching, so this also works for a router mounted
+   * below a prefix. Off by default: once on, other routes registered on the same
+   * router *after* `mount` for these paths are no longer reached, so register
+   * them before `mount`.
+   */
+  methodNotAllowed?: boolean;
+}
+
+/** Request-scoped methods collected by the `methodNotAllowed` handlers. */
+const ALLOWED_METHODS = Symbol('covenix.allowedMethods');
+
+/**
+ * Registers the `methodNotAllowed` handlers after a controller's routes: one
+ * `all` per path that records the path's methods for the request (several
+ * patterns, e.g. `/users/:id` and `/users/me`, can match one URL), then one
+ * middleware that answers once any of them matched. A request for a supported
+ * method was already handled by its route, so it never gets here.
+ */
+function mountMethodNotAllowed(router: IRouter, methodsByPath: Map<string, Set<string>>): void {
+  type Tagged = Request & { [ALLOWED_METHODS]?: Set<string> };
+  for (const [path, methods] of methodsByPath) {
+    router.all(path, (req: Tagged, _res, next) => {
+      const allowed = (req[ALLOWED_METHODS] ??= new Set<string>());
+      methods.forEach((method) => allowed.add(method));
+      next();
+    });
+  }
+  router.use((req: Tagged, res, next) => {
+    const allowed = req[ALLOWED_METHODS];
+    if (!allowed) {
+      next();
+      return;
+    }
+    const allow = [...allowed].sort().join(', ');
+    if (req.method === 'OPTIONS') {
+      res.set('Allow', allow).status(204).end();
+      return;
+    }
+    next(new CovenixError(405, 'Method Not Allowed', { headers: { Allow: allow } }));
+  });
+}
+
 /**
  * Owns a set of controllers and wires them to Express and OpenAPI. Construct
  * one instance, `register` your controllers, then `mount` an Express app and/or
@@ -876,24 +923,6 @@ export class Covenix {
   }
 
   /**
-   * Lists the method and Express path (`/v1/users/:id`) of every registered
-   * route, as {@link Covenix.mount} binds them. Used by `covenixNotFound` to tell
-   * an unknown path from an unsupported method.
-   *
-   * @returns One entry per route, in registration order.
-   */
-  public listRoutes(): { method: HttpMethod; path: string }[] {
-    return this.controllers.flatMap(({ instance, prefix: basePrefix }) => {
-      const proto = Object.getPrototypeOf(instance) as object;
-      const prefix = joinPrefix(basePrefix, getPrefix(proto));
-      return getRoutes(proto).map((route) => ({
-        method: route.method,
-        path: toExpressPath(prefix, route.path),
-      }));
-    });
-  }
-
-  /**
    * Walks every registered controller's metadata and binds its routes (with
    * validation middleware) onto an Express app or router.
    *
@@ -902,10 +931,20 @@ export class Covenix {
    * a reverse-proxy prefix only known at runtime): `api.mount(router)` then
    * `app.use(urlPrefix, router)`.
    *
+   * With `{ methodNotAllowed: true }`, a request for a registered path with a
+   * method that path doesn't support calls `next` with a `405`
+   * {@link CovenixError} carrying an `Allow` header (rendered as Problem Details
+   * by `covenixErrorHandler`), and an `OPTIONS` request for it gets a `204` with
+   * `Allow`. Express matches the paths, so this works wherever the router is
+   * mounted.
+   *
    * @param router - The Express app or `express.Router()` to register routes on.
+   * @param options - Optional {@link MountOptions}.
    * @returns This instance, for chaining.
    */
-  public mount(router: IRouter): this {
+  public mount(router: IRouter, options: MountOptions = {}): this {
+    // Methods per Express path, in registration order, for `methodNotAllowed`.
+    const methodsByPath = new Map<string, Set<string>>();
     for (const { instance, prefix: basePrefix } of this.controllers) {
       const proto = Object.getPrototypeOf(instance) as object;
       // Registration base path (e.g. `/v1`) in front of the controller's @Route.
@@ -932,7 +971,17 @@ export class Covenix {
           middlewares.push(this.multipartMiddleware(fileFields));
         }
         router[route.method](path, ...middlewares, this.makeHandler(instance, proto, route));
+        const methods = methodsByPath.get(path) ?? new Set<string>();
+        methods.add(route.method.toUpperCase());
+        if (route.method === 'get') {
+          // Express answers HEAD with the GET route.
+          methods.add('HEAD');
+        }
+        methodsByPath.set(path, methods);
       }
+    }
+    if (options.methodNotAllowed) {
+      mountMethodNotAllowed(router, methodsByPath);
     }
     return this;
   }
