@@ -1,5 +1,5 @@
 import { STATUS_CODES } from 'node:http';
-import type { ErrorRequestHandler } from 'express';
+import type { ErrorRequestHandler, Request } from 'express';
 import type { ZodError } from 'zod';
 
 /**
@@ -24,9 +24,9 @@ export class CovenixError extends Error {
 }
 
 /**
- * Raised when a request (or response) fails its Zod schema. `400` for
- * params/query, `422` for body, `500` for a response that violates its `@Returns`
- * schema.
+ * Raised when a request fails its Zod schema: `400` for params/query, `422` for
+ * body. A response that violates its `@Returns` schema raises the
+ * {@link ResponseValidationError} subclass (`500`).
  */
 export class ValidationError extends CovenixError {
   /** The Zod issues describing what failed validation. */
@@ -40,6 +40,25 @@ export class ValidationError extends CovenixError {
     super(status, 'Validation failed');
     this.name = 'ValidationError';
     this.issues = issues;
+  }
+}
+
+/**
+ * Raised when a handler's response (body, declared header or SSE event) fails its
+ * `@Returns` schema. Always `500`: the mismatch is a server bug, and the issues
+ * describe the server's own data, so {@link covenixErrorHandler} reports them on
+ * the server and never sends them to the client. Extends {@link ValidationError},
+ * so `instanceof ValidationError` still matches; check for this class first to
+ * tell the two cases apart.
+ */
+export class ResponseValidationError extends ValidationError {
+  /**
+   * @param issues - The Zod issues from the failed `safeParse`.
+   */
+  public constructor(issues: ZodError['issues']) {
+    super(500, issues);
+    this.name = 'ResponseValidationError';
+    this.message = 'Response validation failed';
   }
 }
 
@@ -88,18 +107,34 @@ export interface CovenixErrorHandlerOptions {
    * `application/problem+json`), since the body is no longer Problem-shaped.
    */
   formatError?: (error: CovenixError) => unknown;
+  /**
+   * Called with every {@link CovenixError} whose status is `>= 500` (for example a
+   * {@link ResponseValidationError}) before the response is sent. These are server
+   * bugs: the client only gets a plain `500` body, so this is where they surface.
+   * Defaults to `console.error`.
+   */
+  onServerError?: (error: CovenixError, req: Request) => void;
 }
 
 /** Builds the default RFC 9457 Problem Details body for a {@link CovenixError}. */
 function defaultProblem(error: CovenixError): ProblemDetails {
   const title = STATUS_CODES[error.status] ?? 'Error';
   const problem: ProblemDetails = { type: 'about:blank', title, status: error.status };
+  if (error.status >= 500) {
+    // A server error: its message/issues describe internals, so none of it is sent.
+    return problem;
+  }
   if (error instanceof ValidationError) {
     problem.errors = error.issues.map((issue) => ({ path: issue.path, message: issue.message }));
   } else if (error.message && error.message !== title) {
     problem.detail = error.message;
   }
   return problem;
+}
+
+/** Default {@link CovenixErrorHandlerOptions.onServerError}: log to stderr. */
+function logServerError(error: CovenixError, req: Request): void {
+  console.error(`covenix: ${req.method} ${req.originalUrl} failed with ${error.status}`, error);
 }
 
 /**
@@ -110,14 +145,28 @@ function defaultProblem(error: CovenixError): ProblemDetails {
  * handlers. You are never required to use it — match on `CovenixError` yourself for
  * full control.
  *
+ * A `CovenixError` with a status `>= 500` (such as a {@link ResponseValidationError})
+ * is a server bug: it is reported through `onServerError` (default `console.error`)
+ * and the default body is a plain `{ type, title, status }`, without `errors` or
+ * `detail`.
+ *
  * @param options - Optional `formatError` override (switches the body to
- *   `application/json`).
+ *   `application/json`) and `onServerError` reporter.
  * @returns An Express error-handling middleware.
  */
 export function covenixErrorHandler(options: CovenixErrorHandlerOptions = {}): ErrorRequestHandler {
-  const { formatError } = options;
-  return (err, _req, res, next) => {
+  const { formatError, onServerError = logServerError } = options;
+  return (err, req, res, next) => {
     if (!(err instanceof CovenixError)) {
+      next(err);
+      return;
+    }
+    if (err.status >= 500) {
+      onServerError(err, req);
+    }
+    if (res.headersSent) {
+      // E.g. an SSE event failed mid-stream: no body can be sent any more, so let
+      // Express close the connection.
       next(err);
       return;
     }
