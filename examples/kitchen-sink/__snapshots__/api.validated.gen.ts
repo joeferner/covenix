@@ -90,15 +90,15 @@ export interface PresenceNotification {
 
 export type Notification = (MessageNotification | PresenceNotification);
 
-const Health$schema: z.ZodType<Health> = z.object({ status: z.literal("ok"), uptimeMs: z.number() });
+const Health$schema: z.ZodType<Health> = z.object({ status: z.literal("ok"), uptimeMs: z.number().int() });
 const User$schema: z.ZodType<User> = z.object({ id: z.string().uuid(), username: z.string().min(3).max(32), email: z.string().email(), role: z.enum(["admin","user"]).default("user"), createdAt: z.string(), lastSeenAt: z.coerce.date().optional() });
-const UserList$schema: z.ZodType<UserList> = z.object({ items: z.array(z.lazy(() => User$schema)), page: z.number(), limit: z.number(), total: z.number() });
-const PaginationQuery$schema: z.ZodType<PaginationQuery> = z.object({ page: z.number().min(1).default(1), limit: z.number().min(1).max(100).default(20) });
-const Error$schema: z.ZodType<Error> = z.object({ status: z.number(), errors: z.array(z.object({ path: z.array(z.string()), message: z.string() })) });
-const UploadResult$schema: z.ZodType<UploadResult> = z.object({ filename: z.string(), contentType: z.string(), size: z.number(), caption: z.string().optional() });
+const UserList$schema: z.ZodType<UserList> = z.object({ items: z.array(z.lazy(() => User$schema)), page: z.number().int(), limit: z.number().int(), total: z.number().int() });
+const PaginationQuery$schema: z.ZodType<PaginationQuery> = z.object({ page: z.number().int().min(1).default(1), limit: z.number().int().min(1).max(100).default(20) });
+const Error$schema: z.ZodType<Error> = z.object({ status: z.number().int(), errors: z.array(z.object({ path: z.array(z.string()), message: z.string() })) });
+const UploadResult$schema: z.ZodType<UploadResult> = z.object({ filename: z.string(), contentType: z.string(), size: z.number().int(), caption: z.string().optional() });
 const CreateUser$schema: z.ZodType<CreateUser> = z.object({ username: z.string().min(3).max(32), email: z.string().email(), role: z.enum(["admin","user"]).optional(), lastSeenAt: z.coerce.date().optional() });
 const UpdateUser$schema: z.ZodType<UpdateUser> = z.object({ username: z.string().min(3).max(32).optional(), email: z.string().email().optional(), role: z.enum(["admin","user"]).optional(), lastSeenAt: z.coerce.date().optional() });
-const Token$schema: z.ZodType<Token> = z.object({ token: z.string(), expiresIn: z.number() });
+const Token$schema: z.ZodType<Token> = z.object({ token: z.string(), expiresIn: z.number().int() });
 const Login$schema: z.ZodType<Login> = z.object({ username: z.string().min(3), password: z.string().min(8) });
 const SessionResult$schema: z.ZodType<SessionResult> = z.object({ authenticated: z.boolean() });
 const MessageNotification$schema: z.ZodType<MessageNotification> = z.object({ type: z.literal("message"), from: z.string(), text: z.string() });
@@ -399,7 +399,7 @@ export function createClient(options: ClientOptions): Client {
       getUserAvatarUrl: method({ method: "get", path: "/v1/users/{id}/avatar", responses: { 200: z.object({ url: z.string() }) } }),
       export: method({ method: "get", path: "/v1/users/{id}/export", binary: true, params: z.object({ id: z.string().uuid() }), responses: { 404: z.lazy(() => Error$schema) } }),
       uploadAvatar: method({ method: "post", path: "/v1/users/{id}/avatar", mediaType: 'multipart/form-data', params: z.object({ id: z.string().uuid() }), body: z.object({ avatar: z.any(), caption: z.string().max(140).optional() }), responses: { 200: z.lazy(() => UploadResult$schema), 404: z.lazy(() => Error$schema) } }),
-      uploadPhotos: method({ method: "post", path: "/v1/users/{id}/photos", mediaType: 'multipart/form-data', params: z.object({ id: z.string().uuid() }), body: z.object({ photos: z.array(z.any()).max(8) }), responses: { 200: z.object({ uploaded: z.number() }), 404: z.lazy(() => Error$schema) } }),
+      uploadPhotos: method({ method: "post", path: "/v1/users/{id}/photos", mediaType: 'multipart/form-data', params: z.object({ id: z.string().uuid() }), body: z.object({ photos: z.array(z.any()).max(8) }), responses: { 200: z.object({ uploaded: z.number().int() }), 404: z.lazy(() => Error$schema) } }),
       getAvatar: method({ method: "get", path: "/v1/users/{id}/avatar/raw", binary: true, params: z.object({ id: z.string().uuid() }), responses: { 404: z.lazy(() => Error$schema) } }),
       create: method({ method: "post", path: "/v1/users", body: z.lazy(() => CreateUser$schema), responses: { 201: z.lazy(() => User$schema), 422: z.lazy(() => Error$schema) } }),
       replace: method({ method: "put", path: "/v1/users/{id}", params: z.object({ id: z.string().uuid() }), body: z.lazy(() => CreateUser$schema), responses: { 200: z.lazy(() => User$schema), 404: z.lazy(() => Error$schema) } }),
