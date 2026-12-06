@@ -1,7 +1,7 @@
 import express from 'express';
 import type { Express, RequestHandler } from 'express';
 import { createServer, type Server } from 'node:http';
-import { covenixErrorHandler } from './errors.js';
+import { covenixErrorHandler, type CovenixErrorHandlerOptions } from './errors.js';
 import type { ServeDocsOptions } from './serve-docs.js';
 import type { Covenix } from './covenix.js';
 
@@ -38,9 +38,12 @@ export interface ToExpressOptions {
   docs?: boolean | (ServeDocsOptions & { path?: string });
   /**
    * Install an error handler **last**. `true` (default) uses
-   * {@link covenixErrorHandler}; a function installs your own; `false` skips it.
+   * {@link covenixErrorHandler}; an options object passes
+   * {@link CovenixErrorHandlerOptions} to it (e.g. `{ all: true }` to render every
+   * error, body parser failures included, as Problem Details); a function
+   * installs your own; `false` skips it.
    */
-  errorHandler?: boolean | RequestHandler;
+  errorHandler?: boolean | CovenixErrorHandlerOptions | RequestHandler;
   /**
    * Runs **before** routes (and before the body parsers) — the place for
    * pre-route middleware: CORS, helmet, logging, static files, header-based auth.
@@ -118,8 +121,11 @@ export function toExpress(api: Covenix, options: ToExpressOptions = {}): Express
 
   // Error handler, last.
   if (options.errorHandler !== false) {
+    const { errorHandler } = options;
     app.use(
-      typeof options.errorHandler === 'function' ? options.errorHandler : covenixErrorHandler(),
+      typeof errorHandler === 'function'
+        ? errorHandler
+        : covenixErrorHandler(typeof errorHandler === 'object' ? errorHandler : undefined),
     );
   }
 

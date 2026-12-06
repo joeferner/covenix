@@ -105,4 +105,42 @@ responsible for leaving out the issues of a `ResponseValidationError` itself.
 
 Handlers themselves should throw standard
 [`http-errors`](https://www.npmjs.com/package/http-errors) (e.g.
-`throw new createError.NotFound()`); those pass straight through to Express.
+`throw new createError.NotFound()`); by default those pass straight through to
+Express.
+
+### Problem Details for every error
+
+By default `covenixErrorHandler` renders only `CovenixError`s. To answer **every**
+API error as Problem Details — unknown routes, `express.json()` failures, errors
+thrown by handlers — scope `covenixNotFound` and `covenixErrorHandler({ all: true })`
+to the API prefix, after your routes:
+
+```typescript
+import { covenixErrorHandler, covenixNotFound } from 'covenix';
+
+app.use(express.json());
+api.mount(app); // routes under /api
+app.use('/api', covenixNotFound({ api }), covenixErrorHandler({ all: true }));
+```
+
+With `all`, an error that isn't a `CovenixError` is rendered like this:
+
+- An error with a numeric `status`/`statusCode` in `400`–`499` (the `http-errors`
+  convention) keeps that status. Its message becomes `detail` only when `expose`
+  is `true`, and its `headers` are set on the response. This covers body parser
+  failures: invalid JSON is a `400`, a body over the limit a `413`.
+- Anything else (a plain `throw new Error()`, a rejected promise, a `5xx`
+  http-error) becomes a plain `500` body and is reported through `onServerError`.
+  No message or stack trace reaches the client.
+
+`formatError` still applies only to `CovenixError`s.
+
+`covenixNotFound()` answers every request that reaches it with a `404` problem.
+Given the `Covenix` instance (`{ api }`), it answers a known path requested with
+an unsupported method with a `405` and an `Allow` header instead (and an
+`OPTIONS` request for it with a `204` and `Allow`). Because both are scoped to
+`/api`, the rest of the app (legacy routes, a SPA, its own error pages) is left
+alone.
+
+With [`toExpress`](/api/functions/toExpress), pass the handler options as
+`errorHandler: { all: true }`.
