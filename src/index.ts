@@ -23,6 +23,7 @@ export {
   Example,
 } from './decorators.js';
 export type { ReturnsOptions, ReturnsFileOptions, SseOptions } from './decorators.js';
+export { applyDecorators } from './apply-decorators.js';
 export { SseEvent } from './sse.js';
 export type { SseEventInit } from './sse.js';
 export { HttpResponse } from './http-response.js';

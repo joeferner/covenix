@@ -1,5 +1,6 @@
 import type { ZodType } from 'zod';
 import { addParam, setBodySchema, type ParamContext } from './metadata.js';
+import { parameterOnly } from './apply-decorators.js';
 
 /**
  * Where the resolved `@Security` principal is stashed on the request (set by
@@ -39,13 +40,17 @@ export const COVENIX_PRINCIPAL = Symbol('covenix:principal');
 export function createParamDecorator<T, D = undefined>(
   resolve: (ctx: ParamContext, data: D) => T | Promise<T>,
 ): (data?: D) => ParameterDecorator {
-  return (data?: D) => (target, propertyKey, index) => {
-    addParam(target, String(propertyKey), {
-      index,
-      source: 'custom',
-      resolve: (ctx) => resolve(ctx, data as D),
+  const label = resolve.name
+    ? `a createParamDecorator() decorator (${resolve.name})`
+    : 'a createParamDecorator() decorator';
+  return (data?: D) =>
+    parameterOnly(label, (target, propertyKey, index) => {
+      addParam(target, String(propertyKey), {
+        index,
+        source: 'custom',
+        resolve: (ctx) => resolve(ctx, data as D),
+      });
     });
-  };
 }
 
 /**
@@ -55,9 +60,9 @@ export function createParamDecorator<T, D = undefined>(
  * @param name - Path parameter name (must match the `{name}` in the route path).
  */
 export function Param(name: string): ParameterDecorator {
-  return (target, propertyKey, index) => {
+  return parameterOnly('@Param()', (target, propertyKey, index) => {
     addParam(target, String(propertyKey), { index, source: 'param', name });
-  };
+  });
 }
 
 /**
@@ -67,9 +72,9 @@ export function Param(name: string): ParameterDecorator {
  * @param name - Query string key.
  */
 export function QueryParam(name: string): ParameterDecorator {
-  return (target, propertyKey, index) => {
+  return parameterOnly('@QueryParam()', (target, propertyKey, index) => {
     addParam(target, String(propertyKey), { index, source: 'query', name });
-  };
+  });
 }
 
 /**
@@ -94,7 +99,7 @@ export function QueryParam(name: string): ParameterDecorator {
  * ```
  */
 export function BodyParam(arg?: string | ZodType): ParameterDecorator {
-  return (target, propertyKey, index) => {
+  return parameterOnly('@BodyParam()', (target, propertyKey, index) => {
     const handlerName = String(propertyKey);
     if (arg !== undefined && typeof arg !== 'string') {
       // Schema form: register the body schema and inject the whole parsed body.
@@ -103,7 +108,7 @@ export function BodyParam(arg?: string | ZodType): ParameterDecorator {
       return;
     }
     addParam(target, handlerName, { index, source: 'body', name: arg });
-  };
+  });
 }
 
 /**
@@ -121,9 +126,9 @@ export function BodyParam(arg?: string | ZodType): ParameterDecorator {
  * ```
  */
 export function File(name: string): ParameterDecorator {
-  return (target, propertyKey, index) => {
+  return parameterOnly('@File()', (target, propertyKey, index) => {
     addParam(target, String(propertyKey), { index, source: 'body', name, file: 'single' });
-  };
+  });
 }
 
 /**
@@ -134,9 +139,9 @@ export function File(name: string): ParameterDecorator {
  * @param name - The form field name (an object key in the `@Body` schema).
  */
 export function Files(name: string): ParameterDecorator {
-  return (target, propertyKey, index) => {
+  return parameterOnly('@Files()', (target, propertyKey, index) => {
     addParam(target, String(propertyKey), { index, source: 'body', name, file: 'multiple' });
-  };
+  });
 }
 
 /**
@@ -147,9 +152,9 @@ export function Files(name: string): ParameterDecorator {
  * @param name - Header name, e.g. `'authorization'`.
  */
 export function HeaderParam(name: string): ParameterDecorator {
-  return (target, propertyKey, index) => {
+  return parameterOnly('@HeaderParam()', (target, propertyKey, index) => {
     addParam(target, String(propertyKey), { index, source: 'header', name });
-  };
+  });
 }
 
 /**
@@ -161,9 +166,9 @@ export function HeaderParam(name: string): ParameterDecorator {
  * @param name - Cookie name, e.g. `'sid'`.
  */
 export function CookieParam(name: string): ParameterDecorator {
-  return (target, propertyKey, index) => {
+  return parameterOnly('@CookieParam()', (target, propertyKey, index) => {
     addParam(target, String(propertyKey), { index, source: 'cookie', name });
-  };
+  });
 }
 
 /**
@@ -180,9 +185,9 @@ export const Principal = createParamDecorator(
  * Escape hatch: injects the raw Express `Request` object as a handler argument.
  */
 export function Req(): ParameterDecorator {
-  return (target, propertyKey, index) => {
+  return parameterOnly('@Req()', (target, propertyKey, index) => {
     addParam(target, String(propertyKey), { index, source: 'req' });
-  };
+  });
 }
 
 /**
@@ -190,7 +195,7 @@ export function Req(): ParameterDecorator {
  * to it, covenix skips its automatic JSON response.
  */
 export function Res(): ParameterDecorator {
-  return (target, propertyKey, index) => {
+  return parameterOnly('@Res()', (target, propertyKey, index) => {
     addParam(target, String(propertyKey), { index, source: 'res' });
-  };
+  });
 }

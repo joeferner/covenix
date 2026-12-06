@@ -127,6 +127,17 @@ class AdminController {
 }
 ```
 
+To reuse a security requirement together with the error responses it implies,
+bundle them into your own decorator with
+[`applyDecorators`](/guide/route-handlers#composing-decorators):
+
+```typescript
+export const Authenticated = () =>
+  applyDecorators(Security('bearerAuth'), Returns(401, ProblemDetailsSchema));
+```
+
+`@Authenticated()` then works on a controller class or a single route.
+
 ## Errors
 
 covenix throws [`SecurityError`](/api/classes/SecurityError) (`401`, or `403` when
