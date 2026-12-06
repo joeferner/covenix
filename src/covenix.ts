@@ -16,7 +16,7 @@ import { openAsBlob } from 'node:fs';
 import { resolve as resolvePath } from 'node:path';
 import multer, { MulterError, type Multer, type Options } from 'multer';
 import contentDisposition from 'content-disposition';
-import { SecurityError, ValidationError } from './errors.js';
+import { ResponseValidationError, SecurityError, ValidationError } from './errors.js';
 import { FileResponse } from './file-response.js';
 import { RangeFileResponse, type RangeBody, type RangePathBody } from './range-file-response.js';
 import { HttpResponse } from './http-response.js';
@@ -507,7 +507,7 @@ function sendBinary(res: Response, chunk: Uint8Array | Readable): void {
  * Coerces an {@link HttpResponse} header to the wire form. A header that matches a
  * declared `@Returns(..., { headers })` schema is validated/parsed against it (a
  * mismatch is a `500` — a server bug); numbers are stringified. Undeclared headers
- * pass through (numbers still stringified). Throws {@link ValidationError} on a
+ * pass through (numbers still stringified). Throws {@link ResponseValidationError} on a
  * declared-schema mismatch.
  */
 function coerceHeaderValue(value: HeaderValue, schema: ZodType | undefined): string | string[] {
@@ -515,7 +515,7 @@ function coerceHeaderValue(value: HeaderValue, schema: ZodType | undefined): str
     if (schema) {
       const result = schema.safeParse(v);
       if (!result.success) {
-        throw new ValidationError(500, result.error.issues);
+        throw new ResponseValidationError(result.error.issues);
       }
       return String(result.data);
     }
@@ -557,7 +557,7 @@ function sendHttpResponse(
   if (decl?.schema) {
     const result = decl.schema.safeParse(response.body);
     if (!result.success) {
-      next(new ValidationError(500, result.error.issues));
+      next(new ResponseValidationError(result.error.issues));
       return;
     }
     output = result.data;
@@ -603,7 +603,7 @@ function frameSseEvent(value: unknown, eventSchema: ZodType | undefined): string
   if (eventSchema) {
     const result = eventSchema.safeParse(data);
     if (!result.success) {
-      throw new ValidationError(500, result.error.issues);
+      throw new ResponseValidationError(result.error.issues);
     }
     data = result.data;
   }
@@ -1021,7 +1021,7 @@ export class Covenix {
           }
           // Always-on response validation: the return value must match its
           // declared @Returns schema. A mismatch is a server bug, so it throws
-          // a 500 ValidationError through the same error pipeline as everything
+          // a 500 ResponseValidationError through the same error pipeline as everything
           // else — covenix never decides what to do with it. The *parsed* value is
           // what's sent, so the schema also serializes the response: unknown keys
           // are stripped and transforms/defaults applied (use `.loose()` to keep
@@ -1031,7 +1031,7 @@ export class Covenix {
           if (schema) {
             const result = schema.safeParse(value);
             if (!result.success) {
-              next(new ValidationError(500, result.error.issues));
+              next(new ResponseValidationError(result.error.issues));
               return;
             }
             output = result.data;

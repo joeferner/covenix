@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import express from 'express';
 import type { Request, Response } from 'express';
 import request from 'supertest';
@@ -38,7 +38,13 @@ import {
 } from './parameters.js';
 import { Covenix } from './covenix.js';
 import { bearer, apiKey } from './security.js';
-import { SecurityError, ValidationError, covenixErrorHandler } from './errors.js';
+import {
+  CovenixError,
+  ResponseValidationError,
+  SecurityError,
+  ValidationError,
+  covenixErrorHandler,
+} from './errors.js';
 import { FileResponse } from './file-response.js';
 import { RangeFileResponse } from './range-file-response.js';
 import { HttpResponse } from './http-response.js';
@@ -291,6 +297,107 @@ describe('covenixErrorHandler', () => {
     expect(res.status).toBe(500);
     // Not rendered in covenix's validation shape.
     expect(res.body).not.toHaveProperty('errors');
+  });
+
+  describe('server errors (status >= 500)', () => {
+    const Public = z.object({ id: z.number(), name: z.string() }).strict();
+
+    @Route('users')
+    class UsersController {
+      @Get('leak')
+      @Returns(200, Public)
+      public get(): unknown {
+        return { id: 1, passwordHash: '$2b$10$secret', name: 42 };
+      }
+
+      @Get('custom')
+      @Returns(200, z.object({}))
+      public custom(): unknown {
+        throw new CovenixError(503, 'db host 10.0.0.5 unreachable');
+      }
+
+      @Get('stream')
+      @Sse(z.object({ text: z.string() }))
+      public async *stream(): AsyncGenerator<unknown> {
+        await Promise.resolve();
+        yield { text: 'ok' };
+        yield { text: 42 };
+      }
+    }
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    function appWith(options: Parameters<typeof covenixErrorHandler>[0]): express.Express {
+      const app = makeApp(new UsersController());
+      app.use(covenixErrorHandler(options));
+      return app;
+    }
+
+    it('sends a plain 500 for a failed response validation and reports it', async () => {
+      const reported: { error: CovenixError; url: string }[] = [];
+      const res = await request(
+        appWith({ onServerError: (error, req) => reported.push({ error, url: req.originalUrl }) }),
+      ).get('/users/leak');
+
+      expect(res.status).toBe(500);
+      expect(res.headers['content-type']).toContain('application/problem+json');
+      expect(res.body).toEqual({
+        type: 'about:blank',
+        title: 'Internal Server Error',
+        status: 500,
+      });
+      expect(res.text).not.toContain('passwordHash');
+
+      expect(reported).toHaveLength(1);
+      const [{ error, url }] = reported as [(typeof reported)[number]];
+      expect(url).toBe('/users/leak');
+      expect(error).toBeInstanceOf(ResponseValidationError);
+      expect(error).toBeInstanceOf(ValidationError);
+      expect((error as ResponseValidationError).issues.length).toBe(2);
+    });
+
+    it('logs to console.error by default', async () => {
+      const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const res = await request(appWith({})).get('/users/leak');
+
+      expect(res.status).toBe(500);
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(spy.mock.calls[0]?.[1]).toBeInstanceOf(ResponseValidationError);
+    });
+
+    it('drops the message of any 5xx CovenixError', async () => {
+      const res = await request(appWith({ onServerError: () => {} })).get('/users/custom');
+
+      expect(res.status).toBe(503);
+      expect(res.body).toEqual({ type: 'about:blank', title: 'Service Unavailable', status: 503 });
+    });
+
+    it('still hands the error to a custom formatError', async () => {
+      const res = await request(
+        appWith({
+          onServerError: () => {},
+          formatError: (error) => ({ kind: error.name }),
+        }),
+      ).get('/users/leak');
+
+      expect(res.status).toBe(500);
+      expect(res.body).toEqual({ kind: 'ResponseValidationError' });
+    });
+
+    it('reports an SSE event that fails mid-stream without writing an error body', async () => {
+      const reported: CovenixError[] = [];
+      const res = await request(appWith({ onServerError: (error) => reported.push(error) })).get(
+        '/users/stream',
+      );
+
+      expect(res.status).toBe(200);
+      expect(res.text).toContain('data: {"text":"ok"}\n\n');
+      expect(res.text).not.toContain('problem');
+      expect(reported).toHaveLength(1);
+      expect(reported[0]).toBeInstanceOf(ResponseValidationError);
+    });
   });
 
   it('honors a custom formatError (and falls back to application/json)', async () => {

@@ -78,7 +78,13 @@ export type { CovenixInfo, CovenixOptions, RegisterOptions } from './covenix.js'
 export { toExpress, serve } from './express.js';
 export type { ToExpressOptions, ServeOptions } from './express.js';
 export type { DocsUi, ServeDocsOptions } from './serve-docs.js';
-export { SecurityError, ValidationError, CovenixError, covenixErrorHandler } from './errors.js';
+export {
+  SecurityError,
+  ValidationError,
+  ResponseValidationError,
+  CovenixError,
+  covenixErrorHandler,
+} from './errors.js';
 export type { ProblemDetails, CovenixErrorHandlerOptions } from './errors.js';
 export { toJsonSchema, generateOpenApiDocument, generateSwagger } from './swagger.js';
 export type {

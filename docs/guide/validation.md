@@ -13,8 +13,8 @@ On success, the parsed (coerced, defaulted) output is what the matching
 parameter decorators (`@Param`, `@QueryParam`, `@BodyParam`) inject — so handlers
 always receive clean data. Responses are validated the same way: the handler's
 return value is checked against the matching `@Returns` schema, and a mismatch
-**always throws** a [`ValidationError`](/api/classes/ValidationError) — in every
-environment.
+**always throws** a [`ResponseValidationError`](/api/classes/ResponseValidationError)
+(a `ValidationError` subclass with status `500`) — in every environment.
 
 ### The response schema also serializes the response
 
@@ -73,12 +73,35 @@ app.use(covenixErrorHandler());
 the `errors` array (RFC 9457 extension) is present for validation failures.
 `SecurityError` renders the same way without `errors`.
 
+### Server errors stay on the server
+
+A `CovenixError` with a status `>= 500` — most often a `ResponseValidationError`,
+i.e. a handler returned data that doesn't match its `@Returns` — is a server bug.
+Its issues describe the server's own data (field names such as `passwordHash`), so
+`covenixErrorHandler` never sends them. The client gets a plain body:
+
+```json
+{ "type": "about:blank", "title": "Internal Server Error", "status": 500 }
+```
+
+and the full error is reported on the server through `onServerError`, which
+defaults to `console.error`:
+
+```typescript
+app.use(
+  covenixErrorHandler({ onServerError: (err, req) => logger.error({ err, url: req.originalUrl }) }),
+);
+```
+
 Override the body with `formatError` — which switches the response back to
 `application/json`, since your shape isn't Problem Details:
 
 ```typescript
 app.use(covenixErrorHandler({ formatError: (err) => ({ ok: false, message: err.message }) }));
 ```
+
+`formatError` receives every `CovenixError`, 5xx included, so a custom shape is
+responsible for leaving out the issues of a `ResponseValidationError` itself.
 
 Handlers themselves should throw standard
 [`http-errors`](https://www.npmjs.com/package/http-errors) (e.g.
