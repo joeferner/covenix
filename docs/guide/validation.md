@@ -73,6 +73,14 @@ app.use(covenixErrorHandler());
 the `errors` array (RFC 9457 extension) is present for validation failures.
 `SecurityError` renders the same way without `errors`.
 
+A `CovenixError` can carry response `headers`, which the handler sets on the
+response (with or without `formatError`). A `401` `SecurityError` uses this for
+its `WWW-Authenticate` challenge (see [Authentication](/guide/authentication#www-authenticate)):
+
+```typescript
+throw new CovenixError(429, 'Slow down', { headers: { 'Retry-After': '30' } });
+```
+
 ### Server errors stay on the server
 
 A `CovenixError` with a status `>= 500` — most often a `ResponseValidationError`,

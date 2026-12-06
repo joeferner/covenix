@@ -942,28 +942,40 @@ export class Covenix {
    * Runs the route's security requirements in order, returning the first
    * successful principal. With multiple requirements (OR), the first failure is
    * reported if none succeed — a `null`/`undefined` return is a `401`, a thrown
-   * error (e.g. a `403`) is preserved.
+   * error (e.g. a `403`) is preserved. A reported `401` gets a `WWW-Authenticate`
+   * header listing the challenges of every scheme that failed with `401`, unless
+   * the error already has one.
    */
   private async authenticate(requirements: SecurityRequirement[], req: Request): Promise<unknown> {
     const config = this.options.security ?? {};
     let firstFailure: Error | undefined;
+    const challenges = new Set<string>();
     for (const requirement of requirements) {
       const scheme = config[requirement.scheme];
       if (!scheme) {
         throw new Error(`covenix: no security handler registered for "${requirement.scheme}"`);
       }
+      let failure: Error;
       try {
         const principal = await scheme.handler(req, requirement.scopes);
         if (principal !== null && principal !== undefined) {
           return principal;
         }
-        firstFailure ??= new SecurityError(401);
+        failure = new SecurityError(401);
       } catch (err) {
         // Preserve a thrown error (e.g. http-errors / SecurityError with a status).
-        firstFailure ??= err instanceof Error ? err : new Error(String(err));
+        failure = err instanceof Error ? err : new Error(String(err));
+      }
+      firstFailure ??= failure;
+      if (scheme.challenge && errorStatus(failure) === 401) {
+        challenges.add(scheme.challenge);
       }
     }
-    throw firstFailure ?? new SecurityError(401);
+    const error = firstFailure ?? new SecurityError(401);
+    if (challenges.size > 0 && errorStatus(error) === 401) {
+      addChallenge(error, [...challenges].join(', '));
+    }
+    throw error;
   }
 
   /** The shared multer instance, built from `options.multipart` on first use. */
@@ -1074,4 +1086,31 @@ export class Covenix {
         .catch(next);
     };
   }
+}
+
+/** The `status` (or `statusCode`) of a thrown error, if it has a numeric one. */
+function errorStatus(error: Error): number | undefined {
+  const { status, statusCode } = error as { status?: unknown; statusCode?: unknown };
+  const value = typeof status === 'number' ? status : statusCode;
+  return typeof value === 'number' ? value : undefined;
+}
+
+/**
+ * Sets `WWW-Authenticate` in a `401` error's `headers` (the property both
+ * `covenixErrorHandler` and Express's default handler send), unless the error
+ * already carries one.
+ */
+function addChallenge(error: Error, challenge: string): void {
+  const target = error as { headers?: unknown };
+  if (
+    target.headers !== undefined &&
+    (typeof target.headers !== 'object' || target.headers === null)
+  ) {
+    return;
+  }
+  const headers = (target.headers ?? {}) as Record<string, string>;
+  if (Object.keys(headers).some((name) => name.toLowerCase() === 'www-authenticate')) {
+    return;
+  }
+  target.headers = { ...headers, 'WWW-Authenticate': challenge };
 }

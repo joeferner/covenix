@@ -14,14 +14,35 @@ export class CovenixError extends Error {
   public readonly status: number;
 
   /**
+   * Response headers to send with the error, e.g. `WWW-Authenticate` on a `401`.
+   * {@link covenixErrorHandler} sets them on the response; so does Express's
+   * default error handler, which reads the same `headers` property (the
+   * [`http-errors`](https://www.npmjs.com/package/http-errors) convention).
+   */
+  public headers?: Record<string, string>;
+
+  /**
    * @param status - HTTP status to associate with the failure.
    * @param message - Human-readable message.
+   * @param options - Optional `headers` to send with the error response.
    */
-  public constructor(status: number, message: string) {
+  public constructor(status: number, message: string, options: CovenixErrorOptions = {}) {
     super(message);
     this.name = 'CovenixError';
     this.status = status;
+    if (options.headers) {
+      this.headers = { ...options.headers };
+    }
   }
+}
+
+/** Options for {@link CovenixError} (and {@link SecurityError}). */
+export interface CovenixErrorOptions {
+  /**
+   * Response headers to send with the error, e.g.
+   * `{ 'WWW-Authenticate': 'Bearer realm="api"' }`.
+   */
+  headers?: Record<string, string>;
 }
 
 /**
@@ -68,14 +89,19 @@ export class ResponseValidationError extends ValidationError {
  * throws this with `401` when a security handler returns `null`/`undefined`; a
  * handler can throw it directly (e.g. `new SecurityError(403, 'Forbidden')`) for
  * authenticated-but-not-authorized.
+ *
+ * On a `401`, covenix fills in a `WWW-Authenticate` header from the route's
+ * security schemes (each scheme's `challenge`) unless the error
+ * already carries one in `headers`.
  */
 export class SecurityError extends CovenixError {
   /**
    * @param status - HTTP status to associate with the failure (defaults to `401`).
    * @param message - Human-readable message (defaults to `'Unauthorized'`).
+   * @param options - Optional `headers` to send with the error response.
    */
-  public constructor(status = 401, message = 'Unauthorized') {
-    super(status, message);
+  public constructor(status = 401, message = 'Unauthorized', options: CovenixErrorOptions = {}) {
+    super(status, message, options);
     this.name = 'SecurityError';
   }
 }
@@ -217,6 +243,10 @@ function logServerError(error: unknown, req: Request): void {
  * and the default body is a plain `{ type, title, status }`, without `errors` or
  * `detail`.
  *
+ * A `CovenixError`'s `headers` (such as the `WWW-Authenticate` challenge on a
+ * `401` {@link SecurityError}) are set on the response, also when `formatError`
+ * shapes the body.
+ *
  * With `{ all: true }` it renders every error, so an API answers only with Problem
  * Details: `4xx` errors from `http-errors` (including `express.json()` failures)
  * keep their status, and anything else becomes a plain, reported `500`. Scope it
@@ -254,7 +284,12 @@ export function covenixErrorHandler(options: CovenixErrorHandlerOptions = {}): E
     }
     if (!isCovenix) {
       sendProblem(res, foreignProblem(like, status, res));
-    } else if (formatError) {
+      return;
+    }
+    if (err.headers) {
+      res.set(err.headers);
+    }
+    if (formatError) {
       // Caller-defined shape — not necessarily Problem-shaped, so plain JSON.
       res.status(err.status).json(formatError(err));
     } else {
