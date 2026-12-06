@@ -1,7 +1,7 @@
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { existsSync, readFileSync } from 'node:fs';
-import express, { type Express } from 'express';
+import express, { type IRouter, type Request, type RequestHandler } from 'express';
 import type { ZodType } from 'zod';
 import type { OpenApiDocument, SpecVersion } from './swagger.js';
 
@@ -76,18 +76,50 @@ function missing(ui: DocsUi): Error {
   );
 }
 
+/**
+ * `res.sendFile` options for the UI bundle. Without a `root`, `send` treats any
+ * dot-directory in the absolute path (pnpm's `node_modules/.pnpm/`, a checkout
+ * under `~/.something/`) as a dotfile and answers 404. The path is fixed by
+ * the server, never taken from the request, so allowing them is safe.
+ */
+const SEND_FILE_OPTIONS = { dotfiles: 'allow' } as const;
+
 const HEAD = (title: string): string =>
   `<meta charset="utf-8"><title>${escapeHtml(title)}</title>` +
   `<meta name="viewport" content="width=device-width, initial-scale=1">`;
 
 /**
- * Mounts a documentation UI and the spec it renders onto an Express app. The
- * spec is served at `${mountPath}/openapi.json` (regenerated per request via
- * `getSpec`); the UI's HTML is served at `mountPath`. Self-hosted assets are
- * resolved from the installed UI package and served under `mountPath`.
+ * The prefix, relative to the docs page, under which the page's own files
+ * (spec, bundle, assets) are served: `./docs/` or `./`.
+ *
+ * The page answers at both `/docs` and `/docs/`, and a browser resolves a
+ * relative URL against the last `/` of the page URL: `./openapi.json` means
+ * `/openapi.json` from `/docs` but `/docs/openapi.json` from `/docs/`. The last
+ * path segment of the request URL tells the two apart. That segment is the same
+ * one the browser sees, also when the router is mounted under a prefix or the
+ * app runs behind a proxy that strips one.
+ */
+function assetPrefix(req: Request): string {
+  const path = req.originalUrl.split(/[?#]/, 1)[0] ?? '';
+  if (path === '' || path.endsWith('/')) {
+    return './';
+  }
+  return `./${path.slice(path.lastIndexOf('/') + 1)}/`;
+}
+
+/**
+ * Mounts a documentation UI and the spec it renders onto an Express app or
+ * router. The spec is served at `${mountPath}/openapi.json` (regenerated per
+ * request via `getSpec`); the UI's HTML is served at `mountPath`. Self-hosted
+ * assets are resolved from the installed UI package and served under
+ * `mountPath`.
+ *
+ * The HTML references the spec and assets by URLs relative to the page, so the
+ * docs keep working when `router` is itself mounted under a prefix
+ * (`app.use('/prefix', router)`) or served behind a path-stripping proxy.
  */
 export function mountDocs(
-  app: Express,
+  router: IRouter,
   mountPath: string,
   getSpec: () => OpenApiDocument,
   options: ServeDocsOptions = {},
@@ -95,15 +127,16 @@ export function mountDocs(
   const ui = options.ui ?? 'scalar';
   const base = mountPath.replace(/\/+$/, '');
   const root = base === '' ? '/' : base;
-  const specPath = `${base}/openapi.json`;
   const title = options.title ?? 'API Reference';
 
-  app.get(specPath, (_req, res) => {
+  router.get(`${base}/openapi.json`, (_req, res) => {
     res.json(getSpec());
   });
 
-  const sendHtml = (html: string): express.RequestHandler => {
-    return (_req, res) => {
+  /** Serves the page; `body` receives the HTML-escaped {@link assetPrefix}. */
+  const sendHtml = (body: (prefix: string) => string): RequestHandler => {
+    return (req, res) => {
+      const html = body(escapeHtml(assetPrefix(req)));
       res
         .type('html')
         .send(`<!doctype html><html><head>${HEAD(title)}</head><body>${html}</body></html>`);
@@ -111,12 +144,6 @@ export function mountDocs(
   };
 
   if (ui === 'swagger-ui') {
-    const cssUrl = options.cdn
-      ? 'https://cdn.jsdelivr.net/npm/swagger-ui-dist/swagger-ui.css'
-      : `${base}/assets/swagger-ui.css`;
-    const jsUrl = options.cdn
-      ? 'https://cdn.jsdelivr.net/npm/swagger-ui-dist/swagger-ui-bundle.js'
-      : `${base}/assets/swagger-ui-bundle.js`;
     if (!options.cdn) {
       let dir: string;
       try {
@@ -124,23 +151,28 @@ export function mountDocs(
       } catch {
         throw missing('swagger-ui');
       }
-      app.use(`${base}/assets`, express.static(dir));
+      router.use(`${base}/assets`, express.static(dir));
     }
-    app.get(
+    router.get(
       root,
-      sendHtml(
-        `<link rel="stylesheet" href="${cssUrl}"><div id="app"></div>` +
+      sendHtml((p) => {
+        const cssUrl = options.cdn
+          ? 'https://cdn.jsdelivr.net/npm/swagger-ui-dist/swagger-ui.css'
+          : `${p}assets/swagger-ui.css`;
+        const jsUrl = options.cdn
+          ? 'https://cdn.jsdelivr.net/npm/swagger-ui-dist/swagger-ui-bundle.js'
+          : `${p}assets/swagger-ui-bundle.js`;
+        return (
+          `<link rel="stylesheet" href="${cssUrl}"><div id="app"></div>` +
           `<script src="${jsUrl}"></script>` +
-          `<script>window.ui=SwaggerUIBundle({url:${JSON.stringify(specPath)},dom_id:'#app'})</script>`,
-      ),
+          `<script>window.ui=SwaggerUIBundle({url:${JSON.stringify(`${p}openapi.json`)},dom_id:'#app'})</script>`
+        );
+      }),
     );
     return;
   }
 
   if (ui === 'redoc') {
-    const jsUrl = options.cdn
-      ? 'https://cdn.jsdelivr.net/npm/redoc/bundles/redoc.standalone.js'
-      : `${base}/redoc.standalone.js`;
     if (!options.cdn) {
       let file: string;
       try {
@@ -148,21 +180,23 @@ export function mountDocs(
       } catch {
         throw missing('redoc');
       }
-      app.get(`${base}/redoc.standalone.js`, (_req, res) => {
-        res.sendFile(file);
+      router.get(`${base}/redoc.standalone.js`, (_req, res) => {
+        res.sendFile(file, SEND_FILE_OPTIONS);
       });
     }
-    app.get(
+    router.get(
       root,
-      sendHtml(`<redoc spec-url="${specPath}"></redoc><script src="${jsUrl}"></script>`),
+      sendHtml((p) => {
+        const jsUrl = options.cdn
+          ? 'https://cdn.jsdelivr.net/npm/redoc/bundles/redoc.standalone.js'
+          : `${p}redoc.standalone.js`;
+        return `<redoc spec-url="${p}openapi.json"></redoc><script src="${jsUrl}"></script>`;
+      }),
     );
     return;
   }
 
   // scalar (default)
-  const jsUrl = options.cdn
-    ? 'https://cdn.jsdelivr.net/npm/@scalar/api-reference'
-    : `${base}/scalar.js`;
   if (!options.cdn) {
     let file: string;
     try {
@@ -170,14 +204,17 @@ export function mountDocs(
     } catch {
       throw missing('scalar');
     }
-    app.get(`${base}/scalar.js`, (_req, res) => {
-      res.sendFile(file);
+    router.get(`${base}/scalar.js`, (_req, res) => {
+      res.sendFile(file, SEND_FILE_OPTIONS);
     });
   }
-  app.get(
+  router.get(
     root,
-    sendHtml(
-      `<script id="api-reference" data-url="${specPath}"></script><script src="${jsUrl}"></script>`,
-    ),
+    sendHtml((p) => {
+      const jsUrl = options.cdn
+        ? 'https://cdn.jsdelivr.net/npm/@scalar/api-reference'
+        : `${p}scalar.js`;
+      return `<script id="api-reference" data-url="${p}openapi.json"></script><script src="${jsUrl}"></script>`;
+    }),
   );
 }
