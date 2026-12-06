@@ -84,7 +84,7 @@ export type {
   SecurityRequirement,
 } from './metadata.js';
 export { Covenix, ControllerGroup } from './covenix.js';
-export type { CovenixInfo, CovenixOptions, RegisterOptions } from './covenix.js';
+export type { CovenixInfo, CovenixOptions, MountOptions, RegisterOptions } from './covenix.js';
 export { toExpress, serve } from './express.js';
 export type { ToExpressOptions, ServeOptions } from './express.js';
 export type { DocsUi, ServeDocsOptions } from './serve-docs.js';
@@ -97,12 +97,7 @@ export {
   covenixErrorHandler,
   covenixNotFound,
 } from './errors.js';
-export type {
-  ProblemDetails,
-  CovenixErrorHandlerOptions,
-  CovenixErrorOptions,
-  CovenixNotFoundOptions,
-} from './errors.js';
+export type { ProblemDetails, CovenixErrorHandlerOptions, CovenixErrorOptions } from './errors.js';
 export { toJsonSchema, generateOpenApiDocument, generateSwagger } from './swagger.js';
 export type {
   ControllerSource,

@@ -5,7 +5,7 @@ import createError from 'http-errors';
 import { z } from 'zod';
 import { Body, Delete, Get, Params, Post, Returns, Route } from './decorators.js';
 import { BodyParam, Param } from './parameters.js';
-import { Covenix } from './covenix.js';
+import { Covenix, type MountOptions } from './covenix.js';
 import { covenixErrorHandler, covenixNotFound, type CovenixErrorHandlerOptions } from './errors.js';
 import { toExpress } from './express.js';
 
@@ -62,7 +62,7 @@ function makeApi(): Covenix {
 /** An existing app with legacy routes, plus covenix scoped to `/api`. */
 function makeApp(
   options: CovenixErrorHandlerOptions = {},
-  notFound = covenixNotFound(),
+  mountOptions: MountOptions = {},
 ): express.Express {
   const app = express();
   app.use(express.json({ limit: '100b' }));
@@ -72,10 +72,10 @@ function makeApp(
   app.get('/legacy/boom', () => {
     throw new Error('legacy failure');
   });
-  makeApi().mount(app);
+  makeApi().mount(app, mountOptions);
   app.use(
     '/api',
-    notFound,
+    covenixNotFound(),
     covenixErrorHandler({ all: true, onServerError: () => {}, ...options }),
   );
   return app;
@@ -197,15 +197,16 @@ describe('covenixNotFound', () => {
     expect(res.body).toEqual({ type: 'about:blank', title: 'Not Found', status: 404 });
   });
 
-  it('answers an unsupported method with a 404 without api', async () => {
+  it('answers an unsupported method with a 404 without methodNotAllowed', async () => {
     const res = await request(makeApp()).put('/api/items');
 
     expect(res.status).toBe(404);
   });
+});
 
-  it('answers an unsupported method on a known path with a 405 and Allow when given api', async () => {
-    const api = makeApi();
-    const app = makeApp({}, covenixNotFound({ api }));
+describe('mount({ methodNotAllowed: true })', () => {
+  it('answers an unsupported method on a known path with a 405 and Allow', async () => {
+    const app = makeApp({}, { methodNotAllowed: true });
 
     const collection = await request(app).put('/api/items');
     expect(collection.status).toBe(405);
@@ -227,8 +228,77 @@ describe('covenixNotFound', () => {
 
     const unknown = await request(app).get('/api/items/abc/more');
     expect(unknown.status).toBe(404);
+
+    const ok = await request(app).get('/api/items/abc');
+    expect(ok.status).toBe(200);
   });
 
+  // Issue #55: an API router mounted below a prefix known only at runtime.
+  it.each(['', '/prefix'])('answers 405 for a router mounted at "%s"', async (prefix) => {
+    const router = express.Router();
+    makeApi().mount(router, { methodNotAllowed: true });
+    router.use(covenixNotFound());
+    const app = express();
+    app.use(prefix || '/', router);
+    app.use(covenixErrorHandler({ all: true }));
+
+    const res = await request(app).put(`${prefix}/api/items`);
+    expect(res.status).toBe(405);
+    expect(res.headers.allow).toBe('GET, HEAD, POST');
+
+    const missing = await request(app).get(`${prefix}/api/nope`);
+    expect(missing.status).toBe(404);
+  });
+
+  it('lists the methods of every path pattern that matches', async () => {
+    @Route('users')
+    class UsersController {
+      @Get('me')
+      @Returns(200, z.object({}))
+      public me(): unknown {
+        return {};
+      }
+
+      @Delete('{id}')
+      @Params(IdParams)
+      @Returns(204, z.null())
+      public remove(): null {
+        return null;
+      }
+    }
+    const app = express();
+    new Covenix({ info: { title: 'Users', version: '1.0.0' } })
+      .register(new UsersController())
+      .mount(app, { methodNotAllowed: true });
+    app.use(covenixErrorHandler());
+
+    const res = await request(app).post('/users/me');
+    expect(res.status).toBe(405);
+    expect(res.headers.allow).toBe('DELETE, GET, HEAD');
+
+    const other = await request(app).post('/users/42');
+    expect(other.headers.allow).toBe('DELETE');
+  });
+
+  it('still reaches routes registered on the same path before mount', async () => {
+    const app = express();
+    app.put('/api/items', (_req, res) => {
+      res.send('legacy put');
+    });
+    makeApi().mount(app, { methodNotAllowed: true });
+    app.use(covenixErrorHandler());
+
+    const legacy = await request(app).put('/api/items');
+    expect(legacy.status).toBe(200);
+    expect(legacy.text).toBe('legacy put');
+
+    const patch = await request(app).patch('/api/items');
+    expect(patch.status).toBe(405);
+    expect(patch.headers.allow).toBe('GET, HEAD, POST');
+  });
+});
+
+describe('covenixNotFound scoping', () => {
   it('leaves routes outside the prefix untouched', async () => {
     const app = makeApp();
 
@@ -246,6 +316,17 @@ describe('covenixNotFound', () => {
 
     const ok = await request(app).get('/api/items/abc');
     expect(ok.status).toBe(200);
+  });
+});
+
+describe('toExpress mount options', () => {
+  it('passes methodNotAllowed to mount', async () => {
+    const app = toExpress(makeApi(), { docs: false, mount: { methodNotAllowed: true } });
+
+    const res = await request(app).put('/api/items');
+    expect(res.status).toBe(405);
+    expect(res.headers.allow).toBe('GET, HEAD, POST');
+    expect(res.headers['content-type']).toContain('application/problem+json');
   });
 });
 

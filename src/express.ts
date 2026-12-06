@@ -3,7 +3,7 @@ import type { Express, RequestHandler } from 'express';
 import { createServer, type Server } from 'node:http';
 import { covenixErrorHandler, type CovenixErrorHandlerOptions } from './errors.js';
 import type { ServeDocsOptions } from './serve-docs.js';
-import type { Covenix } from './covenix.js';
+import type { Covenix, MountOptions } from './covenix.js';
 
 /** Options for {@link express.json} (the body-parser JSON options). */
 type JsonOptions = Parameters<typeof express.json>[0];
@@ -36,6 +36,11 @@ export interface ToExpressOptions {
    * `/docs`; an object customizes `path` and the UI options; `false` skips it.
    */
   docs?: boolean | (ServeDocsOptions & { path?: string });
+  /**
+   * Options passed to {@link Covenix.mount}, e.g. `{ methodNotAllowed: true }` to
+   * answer an unsupported method on a known path with a `405` and `Allow`.
+   */
+  mount?: MountOptions;
   /**
    * Install an error handler **last**. `true` (default) uses
    * {@link covenixErrorHandler}; an options object passes
@@ -108,7 +113,7 @@ export function toExpress(api: Covenix, options: ToExpressOptions = {}): Express
   }
 
   // Routes.
-  api.mount(app);
+  api.mount(app, options.mount);
 
   // Docs UI (+ its spec), on by default.
   if (options.docs !== false) {
