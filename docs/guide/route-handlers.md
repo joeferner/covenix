@@ -7,7 +7,18 @@ the catalog of those decorators and of what a handler may return.
 
 ```typescript
 import { z } from 'zod';
-import { Route, Tags, Get, Post, Params, Body, Returns, Param, BodyParam } from 'covenix';
+import {
+  Route,
+  Tags,
+  Get,
+  Post,
+  Params,
+  Body,
+  Returns,
+  ReturnsProblem,
+  Param,
+  BodyParam,
+} from 'covenix';
 import createError from 'http-errors';
 
 @Route('users') // path prefix for every route in the class
@@ -18,7 +29,7 @@ export class UsersController {
   @Get('{id}') // GET /users/{id}
   @Params(z.object({ id: z.uuid() })) // validates req.params
   @Returns(200, UserSchema) // success body schema (also validates the response)
-  @Returns(404, ErrorSchema) // additional documented status
+  @ReturnsProblem(404) // documented error status (application/problem+json)
   async getUser(@Param('id') id: string): Promise<User> {
     const user = await this.service.get(id);
     if (!user) throw new createError.NotFound();
@@ -56,21 +67,21 @@ route in it — handy for common error shapes you'd otherwise repeat on each met
 
 ```typescript
 @Route('users')
-@Returns(401, ErrorSchema) // every route documents 401…
-@Returns(422, ErrorSchema) // …and 422
+@ReturnsProblem(401) // every route documents 401…
+@ReturnsProblem(422) // …and 422
 export class UsersController {
   @Get('{id}')
   @Returns(200, UserSchema)
-  @Returns(422, NotFoundSchema) // route-specific — overrides the shared 422 here
+  @Returns(422, MyErrorSchema) // route-specific — overrides the shared 422 here
   get(@Param('id') id: string) {}
 }
 ```
 
 The shared responses are merged into each operation's OpenAPI `responses` (and the
 generated client's `.raw()` union); a route's own `@Returns` for the **same status**
-takes precedence. `headers` and `description` on a shared `@Returns` carry through
-too. (Shared responses are per-controller; declare them on each controller that
-needs them.)
+takes precedence. `headers`, `description` and `mediaType` on a shared `@Returns`
+carry through too. (Shared responses are per-controller; declare them on each
+controller that needs them.)
 
 ## HTTP method decorators
 
@@ -206,13 +217,34 @@ in sync with the resolver's return type (exactly like `@Principal() user: User`)
 
 ## Response decorators
 
-| Decorator                          | Declares                                                                                                                           |
-| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `@Returns(status, schema?, opts?)` | A response for a status (stackable). Omit `schema` for no body (e.g. `@Returns(204)`). `opts` carries `headers` and `description`. |
-| `@ReturnsFile(status, opts?)`      | A binary body — return a `FileResponse`/`RangeFileResponse`. See [File downloads](/guide/file-downloads).                          |
-| `@Sse(schema?, opts?)`             | A `text/event-stream` — return an async iterable. See [Server-Sent Events](/guide/server-sent-events).                             |
+| Decorator                          | Declares                                                                                                                                        |
+| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@Returns(status, schema?, opts?)` | A response for a status (stackable). Omit `schema` for no body (e.g. `@Returns(204)`). `opts` carries `headers`, `description` and `mediaType`. |
+| `@ReturnsProblem(status, opts?)`   | An error response in the Problem Details shape `covenixErrorHandler` sends (`ProblemDetailsSchema`, `application/problem+json`).                |
+| `@ReturnsFile(status, opts?)`      | A binary body — return a `FileResponse`/`RangeFileResponse`. See [File downloads](/guide/file-downloads).                                       |
+| `@Sse(schema?, opts?)`             | A `text/event-stream` — return an async iterable. See [Server-Sent Events](/guide/server-sent-events).                                          |
 
 The **first declared 2xx** is the success status; there's no `setStatus` call.
+
+### Response media types {#response-media-types}
+
+A `@Returns` body is documented as `application/json` by default. Pass `mediaType`
+for another JSON flavor; it's used in the OpenAPI document and the contract, and
+sent as the `Content-Type` when the handler returns a body for that status (a
+`Content-Type` the handler sets through `HttpResponse` wins). The body is still
+serialized as JSON.
+
+```typescript
+@Returns(200, OrderSchema, { mediaType: 'application/hal+json' })
+```
+
+Errors usually reach the client as thrown errors rendered by
+[`covenixErrorHandler`](/guide/validation#convenience-handler), which sends RFC 9457
+Problem Details as `application/problem+json`. `@ReturnsProblem(status, opts?)`
+documents exactly that: it's shorthand for
+`@Returns(status, ProblemDetailsSchema, { mediaType: 'application/problem+json' })`,
+where the exported `ProblemDetailsSchema` is named `ProblemDetails` in
+`components.schemas`.
 
 ## Dates
 

@@ -73,6 +73,33 @@ app.use(covenixErrorHandler());
 the `errors` array (RFC 9457 extension) is present for validation failures.
 `SecurityError` renders the same way without `errors`.
 
+### Documenting error responses
+
+Document these responses with [`@ReturnsProblem`](/api/functions/ReturnsProblem), so
+the OpenAPI document and the generated client agree with what the handler sends.
+It declares the exported `ProblemDetailsSchema` (`#/components/schemas/ProblemDetails`)
+with media type `application/problem+json`:
+
+```typescript
+import { ReturnsProblem } from 'covenix';
+
+@Route('users')
+@ReturnsProblem(422) // shared by every route
+class UsersController {
+  @Get('{id}')
+  @Returns(200, UserSchema)
+  @ReturnsProblem(404, { description: 'No user with that id' })
+  get(@Param('id') id: string) {}
+}
+```
+
+This is documentation only. Error responses are never checked against it at
+runtime, because errors travel through `next(err)` to the error handler instead of
+through response validation. (A handler that _returns_ an `HttpResponse` with an
+error status is validated like any other response, and sent as
+`application/problem+json`.) If you use `formatError`, the body is your own shape
+and `application/json`: document it with `@Returns(status, YourSchema)`.
+
 A `CovenixError` can carry response `headers`, which the handler sets on the
 response (with or without `formatError`). A `401` `SecurityError` uses this for
 its `WWW-Authenticate` challenge (see [Authentication](/guide/authentication#www-authenticate)):

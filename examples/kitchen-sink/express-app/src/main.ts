@@ -14,6 +14,9 @@ await serve(api, {
   // `configure` runs before the routes — mount cookie-parser so `req.cookies` is
   // populated for @Cookies/@CookieParam (see AuthController.session).
   configure: (app) => app.use(cookieParser()),
+  // `all: true` renders the http-errors thrown by the handlers (e.g. NotFound) as
+  // Problem Details too, matching the `@ReturnsProblem` responses the routes document.
+  errorHandler: { all: true },
   // `cdn: true` keeps this example dependency-free; drop it to self-host the UI.
   docs: { cdn: true, schemas: additionalSchemas },
 });

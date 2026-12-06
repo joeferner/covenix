@@ -112,8 +112,9 @@
         "404": {
           "schema": {
             "kind": "ref",
-            "id": "Error"
-          }
+            "id": "ProblemDetails"
+          },
+          "mediaType": "application/problem+json"
         }
       }
     },
@@ -151,8 +152,9 @@
         "404": {
           "schema": {
             "kind": "ref",
-            "id": "Error"
-          }
+            "id": "ProblemDetails"
+          },
+          "mediaType": "application/problem+json"
         }
       }
     },
@@ -211,8 +213,9 @@
         "404": {
           "schema": {
             "kind": "ref",
-            "id": "Error"
-          }
+            "id": "ProblemDetails"
+          },
+          "mediaType": "application/problem+json"
         }
       }
     },
@@ -267,8 +270,9 @@
         "404": {
           "schema": {
             "kind": "ref",
-            "id": "Error"
-          }
+            "id": "ProblemDetails"
+          },
+          "mediaType": "application/problem+json"
         }
       }
     },
@@ -328,8 +332,9 @@
         "404": {
           "schema": {
             "kind": "ref",
-            "id": "Error"
-          }
+            "id": "ProblemDetails"
+          },
+          "mediaType": "application/problem+json"
         }
       }
     },
@@ -362,8 +367,9 @@
         "404": {
           "schema": {
             "kind": "ref",
-            "id": "Error"
-          }
+            "id": "ProblemDetails"
+          },
+          "mediaType": "application/problem+json"
         }
       }
     },
@@ -413,8 +419,9 @@
         "422": {
           "schema": {
             "kind": "ref",
-            "id": "Error"
-          }
+            "id": "ProblemDetails"
+          },
+          "mediaType": "application/problem+json"
         }
       }
     },
@@ -455,8 +462,9 @@
         "404": {
           "schema": {
             "kind": "ref",
-            "id": "Error"
-          }
+            "id": "ProblemDetails"
+          },
+          "mediaType": "application/problem+json"
         }
       }
     },
@@ -497,8 +505,9 @@
         "404": {
           "schema": {
             "kind": "ref",
-            "id": "Error"
-          }
+            "id": "ProblemDetails"
+          },
+          "mediaType": "application/problem+json"
         }
       }
     },
@@ -527,20 +536,23 @@
         "401": {
           "schema": {
             "kind": "ref",
-            "id": "Error"
-          }
+            "id": "ProblemDetails"
+          },
+          "mediaType": "application/problem+json"
         },
         "403": {
           "schema": {
             "kind": "ref",
-            "id": "Error"
-          }
+            "id": "ProblemDetails"
+          },
+          "mediaType": "application/problem+json"
         },
         "404": {
           "schema": {
             "kind": "ref",
-            "id": "Error"
-          }
+            "id": "ProblemDetails"
+          },
+          "mediaType": "application/problem+json"
         }
       },
       "security": [
@@ -577,8 +589,9 @@
         "401": {
           "schema": {
             "kind": "ref",
-            "id": "Error"
-          }
+            "id": "ProblemDetails"
+          },
+          "mediaType": "application/problem+json"
         }
       }
     },
@@ -600,8 +613,9 @@
         "401": {
           "schema": {
             "kind": "ref",
-            "id": "Error"
-          }
+            "id": "ProblemDetails"
+          },
+          "mediaType": "application/problem+json"
         }
       },
       "security": [
@@ -770,14 +784,34 @@
       },
       "additionalProperties": false
     },
-    "Error": {
+    "ProblemDetails": {
       "kind": "object",
       "properties": {
+        "type": {
+          "schema": {
+            "kind": "string"
+          },
+          "description": "A URI identifying the problem type; `about:blank` means \"see `title`\"."
+        },
+        "title": {
+          "schema": {
+            "kind": "string"
+          },
+          "description": "Short, human-readable summary of the problem type."
+        },
         "status": {
           "schema": {
             "kind": "number",
             "int": true
-          }
+          },
+          "description": "HTTP status code."
+        },
+        "detail": {
+          "schema": {
+            "kind": "string"
+          },
+          "optional": true,
+          "description": "Human-readable explanation specific to this occurrence of the problem."
         },
         "errors": {
           "schema": {
@@ -789,7 +823,15 @@
                   "schema": {
                     "kind": "array",
                     "element": {
-                      "kind": "string"
+                      "kind": "union",
+                      "variants": [
+                        {
+                          "kind": "string"
+                        },
+                        {
+                          "kind": "number"
+                        }
+                      ]
                     }
                   }
                 },
@@ -801,10 +843,13 @@
               },
               "additionalProperties": false
             }
-          }
+          },
+          "optional": true,
+          "description": "Field-level validation errors."
         }
       },
-      "additionalProperties": false
+      "additionalProperties": false,
+      "description": "An RFC 9457 Problem Details object."
     },
     "UploadResult": {
       "kind": "object",

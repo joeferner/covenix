@@ -234,7 +234,9 @@ class DocumentBuilder {
       } else if (decl.schema) {
         // A status declared with no schema (e.g. 204) has no response body.
         const example = examples.find((e) => e.status === Number(status));
-        response.content = { 'application/json': this.media(decl.schema, example) };
+        response.content = {
+          [decl.mediaType ?? 'application/json']: this.media(decl.schema, example),
+        };
       }
       if (decl.headers) {
         response.headers = Object.fromEntries(

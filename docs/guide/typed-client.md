@@ -162,6 +162,7 @@ The client handles every response kind covenix can declare:
 | Server declares                      | Client method returns                           |
 | ------------------------------------ | ----------------------------------------------- |
 | `@Returns(status, Schema)`           | the parsed JSON body, typed                     |
+| `@ReturnsProblem(status)`            | the parsed `ProblemDetails` body, typed         |
 | `@ReturnsFile` / `RangeFileResponse` | a `Blob` (pass a `Range` header for partials)   |
 | `@Sse(EventSchema)`                  | `AsyncIterable<Event>` — `for await` the stream |
 | no body (e.g. `204`)                 | `void`                                          |
@@ -176,6 +177,10 @@ for await (const event of await api.health.events()) {
   // remember to `break` if the stream is open-ended — it cancels the connection
 }
 ```
+
+The client parses a body as JSON when its `Content-Type` is `application/json` or
+any `+json` flavor (`application/problem+json`, `application/hal+json`, ...),
+whether it's a success or an error body. Anything else is returned as text.
 
 ## Runtime validation (opt-in)
 

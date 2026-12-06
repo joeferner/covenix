@@ -38,9 +38,18 @@ export interface PaginationQueryInput {
   limit?: number;
 }
 
-export interface Error {
+/** An RFC 9457 Problem Details object. */
+export interface ProblemDetails {
+  /** A URI identifying the problem type; `about:blank` means "see `title`". */
+  type: string;
+  /** Short, human-readable summary of the problem type. */
+  title: string;
+  /** HTTP status code. */
   status: number;
-  errors: Array<{ path: Array<string>; message: string }>;
+  /** Human-readable explanation specific to this occurrence of the problem. */
+  detail?: string;
+  /** Field-level validation errors. */
+  errors?: Array<{ path: Array<(string | number)>; message: string }>;
 }
 
 export interface UploadResult {
@@ -180,10 +189,15 @@ function toFormData(body: unknown): FormData {
   return form;
 }
 
+/** True for application/json and any JSON flavor (+json, e.g. application/problem+json). */
+function isJsonMediaType(contentType: string): boolean {
+  const essence = (contentType.split(';')[0] ?? '').trim().toLowerCase();
+  return /^[^\/\s]+\/([^\/\s]*\+)?json$/.test(essence);
+}
+
 async function parseBody(res: Response): Promise<unknown> {
   if (res.status === 204) return undefined;
-  const contentType = res.headers.get('content-type') ?? '';
-  if (contentType.includes('json')) {
+  if (isJsonMediaType(res.headers.get('content-type') ?? '')) {
     try {
       return await res.json();
     } catch {
@@ -300,9 +314,9 @@ export interface Client {
     /** List users (paginated) */
     list: { (args?: { query?: PaginationQueryInput; headers?: Record<string, string> }): Promise<UserList>; raw(args?: { query?: PaginationQueryInput; headers?: Record<string, string> }): Promise<{ status: 200; body: UserList; headers: Headers }> };
     /** Fetch a single user by id */
-    get: { (args: { params: { id: string }; headers?: Record<string, string> }): Promise<User>; raw(args: { params: { id: string }; headers?: Record<string, string> }): Promise<{ status: 200; body: User; headers: Headers } | { status: 404; body: Error; headers: Headers }> };
+    get: { (args: { params: { id: string }; headers?: Record<string, string> }): Promise<User>; raw(args: { params: { id: string }; headers?: Record<string, string> }): Promise<{ status: 200; body: User; headers: Headers } | { status: 404; body: ProblemDetails; headers: Headers }> };
     /** List users related to a given user (paginated) */
-    related: { (args: { params: { id: string }; query?: PaginationQueryInput; headers?: Record<string, string> }): Promise<UserList>; raw(args: { params: { id: string }; query?: PaginationQueryInput; headers?: Record<string, string> }): Promise<{ status: 200; body: UserList; headers: Headers } | { status: 404; body: Error; headers: Headers }> };
+    related: { (args: { params: { id: string }; query?: PaginationQueryInput; headers?: Record<string, string> }): Promise<UserList>; raw(args: { params: { id: string }; query?: PaginationQueryInput; headers?: Record<string, string> }): Promise<{ status: 200; body: UserList; headers: Headers } | { status: 404; body: ProblemDetails; headers: Headers }> };
     /**
      * Avatar URL for a user (no method-level schema on this route)
      *
@@ -312,27 +326,27 @@ export interface Client {
      */
     getUserAvatarUrl: { (args?: { headers?: Record<string, string> }): Promise<{ url: string }>; raw(args?: { headers?: Record<string, string> }): Promise<{ status: 200; body: { url: string }; headers: Headers }> };
     /** Download a user as a CSV file */
-    export: { (args: { params: { id: string }; headers?: Record<string, string> }): Promise<Blob>; raw(args: { params: { id: string }; headers?: Record<string, string> }): Promise<{ status: 200; body: Blob; headers: Headers } | { status: 404; body: Error; headers: Headers }> };
+    export: { (args: { params: { id: string }; headers?: Record<string, string> }): Promise<Blob>; raw(args: { params: { id: string }; headers?: Record<string, string> }): Promise<{ status: 200; body: Blob; headers: Headers } | { status: 404; body: ProblemDetails; headers: Headers }> };
     /** Upload an avatar image for a user */
-    uploadAvatar: { (args: { params: { id: string }; body: { avatar: File | Blob; caption?: string }; headers?: Record<string, string> }): Promise<UploadResult>; raw(args: { params: { id: string }; body: { avatar: File | Blob; caption?: string }; headers?: Record<string, string> }): Promise<{ status: 200; body: UploadResult; headers: Headers } | { status: 404; body: Error; headers: Headers }> };
+    uploadAvatar: { (args: { params: { id: string }; body: { avatar: File | Blob; caption?: string }; headers?: Record<string, string> }): Promise<UploadResult>; raw(args: { params: { id: string }; body: { avatar: File | Blob; caption?: string }; headers?: Record<string, string> }): Promise<{ status: 200; body: UploadResult; headers: Headers } | { status: 404; body: ProblemDetails; headers: Headers }> };
     /** Upload multiple photos for a user */
-    uploadPhotos: { (args: { params: { id: string }; body: { photos: Array<File | Blob> }; headers?: Record<string, string> }): Promise<{ uploaded: number }>; raw(args: { params: { id: string }; body: { photos: Array<File | Blob> }; headers?: Record<string, string> }): Promise<{ status: 200; body: { uploaded: number }; headers: Headers } | { status: 404; body: Error; headers: Headers }> };
+    uploadPhotos: { (args: { params: { id: string }; body: { photos: Array<File | Blob> }; headers?: Record<string, string> }): Promise<{ uploaded: number }>; raw(args: { params: { id: string }; body: { photos: Array<File | Blob> }; headers?: Record<string, string> }): Promise<{ status: 200; body: { uploaded: number }; headers: Headers } | { status: 404; body: ProblemDetails; headers: Headers }> };
     /** Download a user avatar (supports HTTP Range) */
-    getAvatar: { (args: { params: { id: string }; headers?: Record<string, string> }): Promise<Blob>; raw(args: { params: { id: string }; headers?: Record<string, string> }): Promise<{ status: 200; body: Blob; headers: Headers } | { status: 404; body: Error; headers: Headers }> };
+    getAvatar: { (args: { params: { id: string }; headers?: Record<string, string> }): Promise<Blob>; raw(args: { params: { id: string }; headers?: Record<string, string> }): Promise<{ status: 200; body: Blob; headers: Headers } | { status: 404; body: ProblemDetails; headers: Headers }> };
     /** Create a user */
-    create: { (args: { body: CreateUser; headers?: Record<string, string> }): Promise<User>; raw(args: { body: CreateUser; headers?: Record<string, string> }): Promise<{ status: 201; body: User; headers: Headers } | { status: 422; body: Error; headers: Headers }> };
+    create: { (args: { body: CreateUser; headers?: Record<string, string> }): Promise<User>; raw(args: { body: CreateUser; headers?: Record<string, string> }): Promise<{ status: 201; body: User; headers: Headers } | { status: 422; body: ProblemDetails; headers: Headers }> };
     /** Replace a user */
-    replace: { (args: { params: { id: string }; body: CreateUser; headers?: Record<string, string> }): Promise<User>; raw(args: { params: { id: string }; body: CreateUser; headers?: Record<string, string> }): Promise<{ status: 200; body: User; headers: Headers } | { status: 404; body: Error; headers: Headers }> };
+    replace: { (args: { params: { id: string }; body: CreateUser; headers?: Record<string, string> }): Promise<User>; raw(args: { params: { id: string }; body: CreateUser; headers?: Record<string, string> }): Promise<{ status: 200; body: User; headers: Headers } | { status: 404; body: ProblemDetails; headers: Headers }> };
     /** Partially update a user */
-    update: { (args: { params: { id: string }; body: UpdateUser; headers?: Record<string, string> }): Promise<User>; raw(args: { params: { id: string }; body: UpdateUser; headers?: Record<string, string> }): Promise<{ status: 200; body: User; headers: Headers } | { status: 404; body: Error; headers: Headers }> };
+    update: { (args: { params: { id: string }; body: UpdateUser; headers?: Record<string, string> }): Promise<User>; raw(args: { params: { id: string }; body: UpdateUser; headers?: Record<string, string> }): Promise<{ status: 200; body: User; headers: Headers } | { status: 404; body: ProblemDetails; headers: Headers }> };
     /** Delete a user (admin only) */
-    remove: { (args: { params: { id: string }; headers?: Record<string, string> }): Promise<void>; raw(args: { params: { id: string }; headers?: Record<string, string> }): Promise<{ status: 204; body: void; headers: Headers } | { status: 401; body: Error; headers: Headers } | { status: 403; body: Error; headers: Headers } | { status: 404; body: Error; headers: Headers }> };
+    remove: { (args: { params: { id: string }; headers?: Record<string, string> }): Promise<void>; raw(args: { params: { id: string }; headers?: Record<string, string> }): Promise<{ status: 204; body: void; headers: Headers } | { status: 401; body: ProblemDetails; headers: Headers } | { status: 403; body: ProblemDetails; headers: Headers } | { status: 404; body: ProblemDetails; headers: Headers }> };
   };
   auth: {
     /** Exchange credentials for a bearer token */
-    login: { (args: { body: Login; headers?: Record<string, string> }): Promise<Token>; raw(args: { body: Login; headers?: Record<string, string> }): Promise<{ status: 200; body: Token; headers: Headers } | { status: 401; body: Error; headers: Headers }> };
+    login: { (args: { body: Login; headers?: Record<string, string> }): Promise<Token>; raw(args: { body: Login; headers?: Record<string, string> }): Promise<{ status: 200; body: Token; headers: Headers } | { status: 401; body: ProblemDetails; headers: Headers }> };
     /** Return the currently authenticated user */
-    me: { (args?: { headers?: Record<string, string> }): Promise<User>; raw(args?: { headers?: Record<string, string> }): Promise<{ status: 200; body: User; headers: Headers } | { status: 401; body: Error; headers: Headers }> };
+    me: { (args?: { headers?: Record<string, string> }): Promise<User>; raw(args?: { headers?: Record<string, string> }): Promise<{ status: 200; body: User; headers: Headers } | { status: 401; body: ProblemDetails; headers: Headers }> };
     /** Report whether a session cookie is present */
     session: { (args?: { headers?: Record<string, string> }): Promise<SessionResult>; raw(args?: { headers?: Record<string, string> }): Promise<{ status: 200; body: SessionResult; headers: Headers }> };
   };

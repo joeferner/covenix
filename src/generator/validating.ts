@@ -301,10 +301,15 @@ function toFormData(body: unknown): FormData {
   return form;
 }
 
+/** True for application/json and any JSON flavor (+json, e.g. application/problem+json). */
+function isJsonMediaType(contentType: string): boolean {
+  const essence = (contentType.split(';')[0] ?? '').trim().toLowerCase();
+  return /^[^\/\s]+\/([^\/\s]*\+)?json$/.test(essence);
+}
+
 async function parseBody(res: Response): Promise<unknown> {
   if (res.status === 204) return undefined;
-  const contentType = res.headers.get('content-type') ?? '';
-  if (contentType.includes('json')) {
+  if (isJsonMediaType(res.headers.get('content-type') ?? '')) {
     try {
       return await res.json();
     } catch {

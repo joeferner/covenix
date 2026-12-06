@@ -13,6 +13,7 @@ import {
   Body,
   Returns,
   ReturnsFile,
+  ReturnsProblem,
   Summary,
   Description,
   OperationId,
@@ -40,7 +41,6 @@ import {
   AvatarUploadSchema,
   GalleryUploadSchema,
   UploadResultSchema,
-  ErrorSchema,
   type CreateUser,
   type UpdateUser,
   type UserList,
@@ -83,7 +83,7 @@ export class UsersController {
   // The optional `description` fills the OpenAPI Response Object description
   // (which the spec requires) instead of leaving it blank.
   @Returns(200, UserSchema, { description: 'The requested user' })
-  @Returns(404, ErrorSchema, { description: 'No user with that id' })
+  @ReturnsProblem(404, { description: 'No user with that id' })
   public async get(@Param('id') id: string): Promise<User> {
     const user = await this.users.findById(id);
     if (!user) throw new createError.NotFound(`No user ${id}`);
@@ -97,7 +97,7 @@ export class UsersController {
   @Params(IdParams)
   @Query(PaginationQuerySchema)
   @Returns(200, UserListSchema)
-  @Returns(404, ErrorSchema)
+  @ReturnsProblem(404)
   public async related(
     @Param('id') id: string,
     @QueryParam('page') page: number,
@@ -140,7 +140,7 @@ export class UsersController {
   @Summary('Download a user as a CSV file')
   @Params(IdParams)
   @ReturnsFile(200, { contentType: 'text/csv' })
-  @Returns(404, ErrorSchema)
+  @ReturnsProblem(404)
   public async export(@Param('id') id: string): Promise<FileResponse> {
     const user = await this.users.findById(id);
     if (!user) throw new createError.NotFound(`No user ${id}`);
@@ -162,7 +162,7 @@ export class UsersController {
   @Params(IdParams)
   @Body(AvatarUploadSchema)
   @Returns(200, UploadResultSchema)
-  @Returns(404, ErrorSchema)
+  @ReturnsProblem(404)
   public async uploadAvatar(
     @Param('id') id: string,
     @File('avatar') avatar: File,
@@ -181,7 +181,7 @@ export class UsersController {
   @Params(IdParams)
   @Body(GalleryUploadSchema)
   @Returns(200, z.object({ uploaded: z.number().int() }))
-  @Returns(404, ErrorSchema)
+  @ReturnsProblem(404)
   public async uploadPhotos(
     @Param('id') id: string,
     @Files('photos') photos: File[],
@@ -201,7 +201,7 @@ export class UsersController {
   @Summary('Download a user avatar (supports HTTP Range)')
   @Params(IdParams)
   @ReturnsFile(200, { description: 'The stored avatar image' })
-  @Returns(404, ErrorSchema)
+  @ReturnsProblem(404)
   public async getAvatar(@Param('id') id: string): Promise<RangeFileResponse> {
     const avatar = await this.users.getAvatar(id);
     if (!avatar) throw new createError.NotFound(`No avatar for user ${id}`);
@@ -228,7 +228,7 @@ export class UsersController {
     },
     201,
   )
-  @Returns(422, ErrorSchema)
+  @ReturnsProblem(422)
   // @Headers documents `x-request-id` as an `in: header` parameter (and validates
   // it); @HeaderParam injects the parsed value. Header schema keys are lower-case
   // (Node normalizes header names).
@@ -256,7 +256,7 @@ export class UsersController {
   @Params(IdParams)
   @Body(CreateUserSchema)
   @Returns(200, UserSchema)
-  @Returns(404, ErrorSchema)
+  @ReturnsProblem(404)
   public async replace(@Param('id') id: string, @BodyParam() body: CreateUser): Promise<User> {
     return this.users.replace(id, body);
   }
@@ -266,7 +266,7 @@ export class UsersController {
   @Params(IdParams)
   @Body(UpdateUserSchema)
   @Returns(200, UserSchema)
-  @Returns(404, ErrorSchema)
+  @ReturnsProblem(404)
   public async update(@Param('id') id: string, @BodyParam() body: UpdateUser): Promise<User> {
     return this.users.update(id, body);
   }
@@ -280,9 +280,9 @@ export class UsersController {
   @Security('bearer', ['admin'])
   @Params(IdParams)
   @Returns(204)
-  @Returns(401, ErrorSchema)
-  @Returns(403, ErrorSchema)
-  @Returns(404, ErrorSchema)
+  @ReturnsProblem(401)
+  @ReturnsProblem(403)
+  @ReturnsProblem(404)
   public async remove(@Param('id') id: string, @Principal() actor: User): Promise<void> {
     console.warn(`user ${actor.id} deleting user ${id}`);
     await this.users.remove(id);
