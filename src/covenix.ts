@@ -4,6 +4,7 @@ import {
   getParams,
   getPrefix,
   getRoutes,
+  type HttpMethod,
   type ParamMetadata,
   type RouteMetadata,
   type SecurityRequirement,
@@ -859,6 +860,24 @@ export class Covenix {
     }
     mountDocs(router, path, () => this.swagger(specOptions), options);
     return this;
+  }
+
+  /**
+   * Lists the method and Express path (`/v1/users/:id`) of every registered
+   * route, as {@link Covenix.mount} binds them. Used by `covenixNotFound` to tell
+   * an unknown path from an unsupported method.
+   *
+   * @returns One entry per route, in registration order.
+   */
+  public listRoutes(): { method: HttpMethod; path: string }[] {
+    return this.controllers.flatMap(({ instance, prefix: basePrefix }) => {
+      const proto = Object.getPrototypeOf(instance) as object;
+      const prefix = joinPrefix(basePrefix, getPrefix(proto));
+      return getRoutes(proto).map((route) => ({
+        method: route.method,
+        path: toExpressPath(prefix, route.path),
+      }));
+    });
   }
 
   /**

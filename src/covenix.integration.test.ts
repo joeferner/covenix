@@ -336,7 +336,7 @@ describe('covenixErrorHandler', () => {
     }
 
     it('sends a plain 500 for a failed response validation and reports it', async () => {
-      const reported: { error: CovenixError; url: string }[] = [];
+      const reported: { error: unknown; url: string }[] = [];
       const res = await request(
         appWith({ onServerError: (error, req) => reported.push({ error, url: req.originalUrl }) }),
       ).get('/users/leak');
@@ -387,7 +387,7 @@ describe('covenixErrorHandler', () => {
     });
 
     it('reports an SSE event that fails mid-stream without writing an error body', async () => {
-      const reported: CovenixError[] = [];
+      const reported: unknown[] = [];
       const res = await request(appWith({ onServerError: (error) => reported.push(error) })).get(
         '/users/stream',
       );

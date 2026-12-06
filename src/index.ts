@@ -84,8 +84,13 @@ export {
   ResponseValidationError,
   CovenixError,
   covenixErrorHandler,
+  covenixNotFound,
 } from './errors.js';
-export type { ProblemDetails, CovenixErrorHandlerOptions } from './errors.js';
+export type {
+  ProblemDetails,
+  CovenixErrorHandlerOptions,
+  CovenixNotFoundOptions,
+} from './errors.js';
 export { toJsonSchema, generateOpenApiDocument, generateSwagger } from './swagger.js';
 export type {
   ControllerSource,

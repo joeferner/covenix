@@ -1,6 +1,7 @@
 import { STATUS_CODES } from 'node:http';
-import type { ErrorRequestHandler, Request } from 'express';
+import type { ErrorRequestHandler, Request, RequestHandler, Response } from 'express';
 import type { ZodError } from 'zod';
+import type { Covenix } from './covenix.js';
 
 /**
  * Base class for the errors covenix raises. Carries the HTTP `status`; subclasses
@@ -102,39 +103,105 @@ export interface ProblemDetails {
 /** Options for {@link covenixErrorHandler}. */
 export interface CovenixErrorHandlerOptions {
   /**
+   * Also render errors that are not a {@link CovenixError} (default `false`, which
+   * passes them on to the next error handler). An error with a numeric `status`
+   * or `statusCode` in `400`–`499` keeps that status, its message becomes
+   * `detail` only when its `expose` is `true`, and its `headers`, if any, are set
+   * on the response — the [`http-errors`](https://www.npmjs.com/package/http-errors)
+   * convention, which covers `express.json()` failures (invalid JSON is a `400`, a
+   * body over the limit a `413`). Anything else becomes a plain `500` and is
+   * reported through `onServerError`. `formatError` is not applied to these errors.
+   */
+  all?: boolean;
+  /**
    * Overrides the response body for a {@link CovenixError}. When provided, the
    * response is sent as `application/json` (rather than the default
    * `application/problem+json`), since the body is no longer Problem-shaped.
    */
   formatError?: (error: CovenixError) => unknown;
   /**
-   * Called with every {@link CovenixError} whose status is `>= 500` (for example a
-   * {@link ResponseValidationError}) before the response is sent. These are server
-   * bugs: the client only gets a plain `500` body, so this is where they surface.
+   * Called before the response is sent with every server error: a
+   * {@link CovenixError} whose status is `>= 500` (for example a
+   * {@link ResponseValidationError}) and, with `all`, any other error that isn't a
+   * `4xx`. The client only gets a plain body, so this is where they surface. The
+   * error is typed `unknown` because with `all` it is whatever a handler threw.
    * Defaults to `console.error`.
    */
-  onServerError?: (error: CovenixError, req: Request) => void;
+  onServerError?: (error: unknown, req: Request) => void;
+}
+
+/** A plain Problem Details body: `type`, `title` (the reason phrase) and `status`. */
+function plainProblem(status: number): ProblemDetails {
+  return { type: 'about:blank', title: STATUS_CODES[status] ?? 'Error', status };
 }
 
 /** Builds the default RFC 9457 Problem Details body for a {@link CovenixError}. */
 function defaultProblem(error: CovenixError): ProblemDetails {
-  const title = STATUS_CODES[error.status] ?? 'Error';
-  const problem: ProblemDetails = { type: 'about:blank', title, status: error.status };
+  const problem = plainProblem(error.status);
   if (error.status >= 500) {
     // A server error: its message/issues describe internals, so none of it is sent.
     return problem;
   }
   if (error instanceof ValidationError) {
     problem.errors = error.issues.map((issue) => ({ path: issue.path, message: issue.message }));
-  } else if (error.message && error.message !== title) {
+  } else if (error.message && error.message !== problem.title) {
     problem.detail = error.message;
   }
   return problem;
 }
 
+/** The fields of an `http-errors`-style error that covenix reads. */
+interface HttpErrorLike {
+  status?: unknown;
+  statusCode?: unknown;
+  expose?: unknown;
+  message?: unknown;
+  headers?: unknown;
+}
+
+/** Views any thrown value as a (possibly empty) {@link HttpErrorLike}. */
+function toHttpErrorLike(error: unknown): HttpErrorLike {
+  return typeof error === 'object' && error !== null ? error : {};
+}
+
+/** The `4xx` status of an `http-errors`-style error, or `undefined`. */
+function clientErrorStatus(error: HttpErrorLike): number | undefined {
+  const status = typeof error.status === 'number' ? error.status : error.statusCode;
+  return typeof status === 'number' && Number.isInteger(status) && status >= 400 && status < 500
+    ? status
+    : undefined;
+}
+
+/**
+ * Builds the Problem Details body for an error that is not a {@link CovenixError}
+ * (see {@link CovenixErrorHandlerOptions.all}) and sets its headers on a `4xx`.
+ */
+function foreignProblem(error: HttpErrorLike, status: number, res: Response): ProblemDetails {
+  const problem = plainProblem(status);
+  if (status >= 500) {
+    return problem;
+  }
+  if (
+    error.expose === true &&
+    typeof error.message === 'string' &&
+    error.message !== problem.title
+  ) {
+    problem.detail = error.message;
+  }
+  if (typeof error.headers === 'object' && error.headers !== null) {
+    res.set(error.headers as Record<string, string>);
+  }
+  return problem;
+}
+
+/** Sends a Problem Details body with `Content-Type: application/problem+json`. */
+function sendProblem(res: Response, problem: ProblemDetails): void {
+  res.status(problem.status).type('application/problem+json').json(problem);
+}
+
 /** Default {@link CovenixErrorHandlerOptions.onServerError}: log to stderr. */
-function logServerError(error: CovenixError, req: Request): void {
-  console.error(`covenix: ${req.method} ${req.originalUrl} failed with ${error.status}`, error);
+function logServerError(error: unknown, req: Request): void {
+  console.error(`covenix: ${req.method} ${req.originalUrl} failed`, error);
 }
 
 /**
@@ -150,18 +217,33 @@ function logServerError(error: CovenixError, req: Request): void {
  * and the default body is a plain `{ type, title, status }`, without `errors` or
  * `detail`.
  *
- * @param options - Optional `formatError` override (switches the body to
- *   `application/json`) and `onServerError` reporter.
+ * With `{ all: true }` it renders every error, so an API answers only with Problem
+ * Details: `4xx` errors from `http-errors` (including `express.json()` failures)
+ * keep their status, and anything else becomes a plain, reported `500`. Scope it
+ * to the API prefix, together with {@link covenixNotFound}, to leave the rest of
+ * an app alone.
+ *
+ * @example
+ * ```ts
+ * api.mount(app);
+ * app.use('/api', covenixNotFound({ api }), covenixErrorHandler({ all: true }));
+ * ```
+ *
+ * @param options - `all` to render every error, a `formatError` override
+ *   (switches the body to `application/json`) and an `onServerError` reporter.
  * @returns An Express error-handling middleware.
  */
 export function covenixErrorHandler(options: CovenixErrorHandlerOptions = {}): ErrorRequestHandler {
-  const { formatError, onServerError = logServerError } = options;
-  return (err, req, res, next) => {
-    if (!(err instanceof CovenixError)) {
+  const { all = false, formatError, onServerError = logServerError } = options;
+  return (err: unknown, req, res, next) => {
+    const isCovenix = err instanceof CovenixError;
+    if (!isCovenix && !all) {
       next(err);
       return;
     }
-    if (err.status >= 500) {
+    const like = toHttpErrorLike(err);
+    const status = isCovenix ? err.status : (clientErrorStatus(like) ?? 500);
+    if (status >= 500) {
       onServerError(err, req);
     }
     if (res.headersSent) {
@@ -170,11 +252,104 @@ export function covenixErrorHandler(options: CovenixErrorHandlerOptions = {}): E
       next(err);
       return;
     }
-    if (formatError) {
+    if (!isCovenix) {
+      sendProblem(res, foreignProblem(like, status, res));
+    } else if (formatError) {
       // Caller-defined shape — not necessarily Problem-shaped, so plain JSON.
       res.status(err.status).json(formatError(err));
-      return;
+    } else {
+      sendProblem(res, defaultProblem(err));
     }
-    res.status(err.status).type('application/problem+json').json(defaultProblem(err));
+  };
+}
+
+/** Options for {@link covenixNotFound}. */
+export interface CovenixNotFoundOptions {
+  /**
+   * The {@link Covenix} instance whose routes are mounted. When given, a request
+   * for a known path with a method that path doesn't support gets a `405` with an
+   * `Allow` header instead of a `404` (and an `OPTIONS` request for it a `204`
+   * with `Allow`). The full request path (`req.originalUrl`) is compared with the
+   * paths `mount` registered, so this assumes `mount` was called on the app that
+   * receives the request rather than on a sub-app mounted under a path.
+   */
+  api?: Covenix;
+}
+
+/** A registered path as a matcher, with the methods it answers. */
+interface PathEntry {
+  pattern: RegExp;
+  methods: Set<string>;
+}
+
+/** Compiles an Express path from `mount` (`/users/:id`) into a matcher. */
+function pathPattern(path: string): RegExp {
+  const source = path
+    .replace(/\/$/, '')
+    .split(/(:[A-Za-z_$][\w$]*)/)
+    .map((part, i) => (i % 2 === 1 ? '[^/]+' : part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
+    .join('');
+  // Like Express: case-insensitive, with an optional trailing slash.
+  return new RegExp(`^${source}/?$`, 'i');
+}
+
+/** Groups the routes of a {@link Covenix} by path. */
+function buildPathTable(api: Covenix): PathEntry[] {
+  const byPath = new Map<string, Set<string>>();
+  for (const { method, path } of api.listRoutes()) {
+    const methods = byPath.get(path) ?? new Set<string>();
+    methods.add(method.toUpperCase());
+    if (method === 'get') {
+      // Express answers HEAD with the GET route.
+      methods.add('HEAD');
+    }
+    byPath.set(path, methods);
+  }
+  return [...byPath].map(([path, methods]) => ({ pattern: pathPattern(path), methods }));
+}
+
+/**
+ * Optional convenience middleware that answers every request reaching it with a
+ * `404` Problem Details response (`application/problem+json`). Mount it after
+ * your routes, scoped to the API prefix, so unknown API paths don't fall through
+ * to Express's HTML page while the rest of the app is left alone.
+ *
+ * Pass `api` to answer a known path requested with an unsupported method with a
+ * `405` and an `Allow` header.
+ *
+ * @example
+ * ```ts
+ * api.mount(app);
+ * app.use('/api', covenixNotFound({ api }), covenixErrorHandler({ all: true }));
+ * ```
+ *
+ * @param options - Optional `api`, to tell unknown paths from unsupported methods.
+ * @returns An Express middleware.
+ */
+export function covenixNotFound(options: CovenixNotFoundOptions = {}): RequestHandler {
+  const { api } = options;
+  let table: PathEntry[] | undefined;
+  return (req, res) => {
+    if (api) {
+      // Built on first use, so routes registered after this call still count.
+      table ??= buildPathTable(api);
+      const path = req.originalUrl.split('?')[0] ?? '';
+      const allowed = new Set<string>();
+      for (const entry of table) {
+        if (entry.pattern.test(path)) {
+          entry.methods.forEach((method) => allowed.add(method));
+        }
+      }
+      if (allowed.size > 0) {
+        res.set('Allow', [...allowed].sort().join(', '));
+        if (req.method === 'OPTIONS') {
+          res.status(204).end();
+          return;
+        }
+        sendProblem(res, plainProblem(405));
+        return;
+      }
+    }
+    sendProblem(res, plainProblem(404));
   };
 }
