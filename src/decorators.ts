@@ -23,6 +23,7 @@ import {
   setTags,
   type HttpMethod,
 } from './metadata.js';
+import { classOnly, methodOnly } from './apply-decorators.js';
 
 /** Options for {@link Returns}. */
 export interface ReturnsOptions {
@@ -48,9 +49,10 @@ export interface ReturnsFileOptions {
 }
 
 function httpMethodDecorator(method: HttpMethod, path = ''): MethodDecorator {
-  return (target, propertyKey) => {
+  const name = method.charAt(0).toUpperCase() + method.slice(1);
+  return methodOnly(`@${name}()`, (target, propertyKey) => {
     setHttpMethod(target, String(propertyKey), method, path);
-  };
+  });
 }
 
 /**
@@ -66,9 +68,9 @@ function httpMethodDecorator(method: HttpMethod, path = ''): MethodDecorator {
  * ```
  */
 export function Route(prefix: string): ClassDecorator {
-  return (target) => {
+  return classOnly('@Route()', (target) => {
     setPrefix(target.prototype as object, prefix);
-  };
+  });
 }
 
 /**
@@ -78,9 +80,9 @@ export function Route(prefix: string): ClassDecorator {
  * @param tags - One or more tag names for grouping operations in swagger.
  */
 export function Tags(...tags: string[]): ClassDecorator {
-  return (target) => {
+  return classOnly('@Tags()', (target) => {
     setTags(target.prototype as object, tags);
-  };
+  });
 }
 
 /**
@@ -106,9 +108,9 @@ export const Delete = (path = ''): MethodDecorator => httpMethodDecorator('delet
  * @param schema - Zod object schema describing the path parameters.
  */
 export function Params(schema: ZodObject): MethodDecorator {
-  return (target, propertyKey) => {
+  return methodOnly('@Params()', (target, propertyKey) => {
     setParamsSchema(target, String(propertyKey), schema);
-  };
+  });
 }
 
 /**
@@ -118,9 +120,9 @@ export function Params(schema: ZodObject): MethodDecorator {
  * @param schema - Zod object schema describing the query string.
  */
 export function Query(schema: ZodObject): MethodDecorator {
-  return (target, propertyKey) => {
+  return methodOnly('@Query()', (target, propertyKey) => {
     setQuerySchema(target, String(propertyKey), schema);
-  };
+  });
 }
 
 /**
@@ -136,9 +138,9 @@ export function Query(schema: ZodObject): MethodDecorator {
  * @param schema - Zod object schema describing the request headers.
  */
 export function Headers(schema: ZodObject): MethodDecorator {
-  return (target, propertyKey) => {
+  return methodOnly('@Headers()', (target, propertyKey) => {
     setHeadersSchema(target, String(propertyKey), schema);
-  };
+  });
 }
 
 /**
@@ -153,9 +155,9 @@ export function Headers(schema: ZodObject): MethodDecorator {
  * @param schema - Zod object schema describing the request cookies.
  */
 export function Cookies(schema: ZodObject): MethodDecorator {
-  return (target, propertyKey) => {
+  return methodOnly('@Cookies()', (target, propertyKey) => {
     setCookiesSchema(target, String(propertyKey), schema);
-  };
+  });
 }
 
 /**
@@ -165,9 +167,9 @@ export function Cookies(schema: ZodObject): MethodDecorator {
  * @param schema - Zod schema describing the request body.
  */
 export function Body(schema: ZodType): MethodDecorator {
-  return (target, propertyKey) => {
+  return methodOnly('@Body()', (target, propertyKey) => {
     setBodySchema(target, String(propertyKey), schema);
-  };
+  });
 }
 
 /**
@@ -227,12 +229,12 @@ export function Returns(
  * @param options - Media type / description for the OpenAPI document.
  */
 export function ReturnsFile(status: number, options: ReturnsFileOptions = {}): MethodDecorator {
-  return (target, propertyKey) => {
+  return methodOnly('@ReturnsFile()', (target, propertyKey) => {
     addFileResponse(target, String(propertyKey), status, {
       contentType: options.contentType ?? 'application/octet-stream',
       description: options.description,
     });
-  };
+  });
 }
 
 /** Options for {@link Sse}. */
@@ -269,12 +271,12 @@ export interface SseOptions {
  * ```
  */
 export function Sse(schema?: ZodType, options: SseOptions = {}): MethodDecorator {
-  return (target, propertyKey) => {
+  return methodOnly('@Sse()', (target, propertyKey) => {
     addSseResponse(target, String(propertyKey), options.status ?? 200, {
       eventSchema: schema,
       keepAlive: options.keepAlive,
     });
-  };
+  });
 }
 
 /**
@@ -347,9 +349,9 @@ export function Use(...middleware: RequestHandler[]): ClassDecorator & MethodDec
  * @param text - Human-readable one-line summary of the operation.
  */
 export function Summary(text: string): MethodDecorator {
-  return (target, propertyKey) => {
+  return methodOnly('@Summary()', (target, propertyKey) => {
     setSummary(target, String(propertyKey), text);
-  };
+  });
 }
 
 /**
@@ -359,9 +361,9 @@ export function Summary(text: string): MethodDecorator {
  * @param text - Description of the operation.
  */
 export function Description(text: string): MethodDecorator {
-  return (target, propertyKey) => {
+  return methodOnly('@Description()', (target, propertyKey) => {
     setDescription(target, String(propertyKey), text);
-  };
+  });
 }
 
 /**
@@ -371,9 +373,9 @@ export function Description(text: string): MethodDecorator {
  * @param id - Unique operation id (must be unique across the whole document).
  */
 export function OperationId(id: string): MethodDecorator {
-  return (target, propertyKey) => {
+  return methodOnly('@OperationId()', (target, propertyKey) => {
     setOperationId(target, String(propertyKey), id);
-  };
+  });
 }
 
 /**
@@ -381,9 +383,9 @@ export function OperationId(id: string): MethodDecorator {
  * route still works; tools render it struck through.
  */
 export function Deprecated(): MethodDecorator {
-  return (target, propertyKey) => {
+  return methodOnly('@Deprecated()', (target, propertyKey) => {
     setDeprecated(target, String(propertyKey));
-  };
+  });
 }
 
 /**
@@ -405,7 +407,7 @@ export function Deprecated(): MethodDecorator {
  * ```
  */
 export function Example(value: unknown, status?: number): MethodDecorator {
-  return (target, propertyKey) => {
+  return methodOnly('@Example()', (target, propertyKey) => {
     addExample(target, String(propertyKey), status === undefined ? { value } : { status, value });
-  };
+  });
 }

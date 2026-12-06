@@ -282,6 +282,51 @@ authentication and before the body is parsed.
 list() { /* ... */ }
 ```
 
+## Composing decorators (`applyDecorators`) {#composing-decorators}
+
+[`applyDecorators(...decorators)`](/api/functions/applyDecorators) bundles several
+decorators into one, so your app can define its own, such as "requires a session
+and documents the `401`":
+
+```typescript
+import { applyDecorators, Returns, Security, Use } from 'covenix';
+
+export const Authenticated = () =>
+  applyDecorators(
+    Security('session'),
+    Returns(401, ProblemDetailsSchema, { description: 'Missing or invalid session token' }),
+  );
+
+export const Writes = () =>
+  applyDecorators(
+    Use(readOnlyGuard),
+    Returns(403, ProblemDetailsSchema, { description: 'Server is read-only' }),
+  );
+
+@Route('admin')
+@Authenticated() // every route in the controller
+class AdminController {
+  @Delete('{id}')
+  @Writes() // just this route
+  remove(@Param('id') id: string) {}
+}
+```
+
+- **Order:** `applyDecorators(A, B)` behaves exactly like stacking `@A` above
+  `@B`. Decorators run bottom-up, so `B` is invoked first, then `A`, and stacked
+  metadata (`@Use` middleware, `@Security` alternatives) ends up in the order the
+  arguments are listed.
+- **Where it can go:** if every argument works on both classes and methods
+  (`@Returns`, `@Security`, `@Use`), so does the result. Include a method-only
+  decorator (`@Get`, `@Body`, `@Summary`, ...) and the result is a method
+  decorator; include a class-only one (`@Route`, `@Tags`) and it is a class
+  decorator. Putting it in the wrong place is a compile error, and covenix also
+  throws when the class is defined, naming the decorator (e.g. `@Get() is a method decorator and
+cannot be applied to a class`).
+- **Parameter decorators** (`@Param`, `@BodyParam`, `@Principal`, ...) can't be
+  composed; apply them directly to the parameter.
+- Your own decorators are applied as given; covenix can only check its own.
+
 ## What a handler can return
 
 covenix inspects the returned value and dispatches accordingly:
