@@ -129,15 +129,27 @@ middleware ahead of the route.
 ## Parameter injection decorators
 
 Placed on handler parameters to inject a value. A name-less injector (e.g.
-`@BodyParam()`) injects the whole parsed object.
+`@BodyParam()`, `@QueryParam()`) injects the whole parsed object. Passing a
+schema instead of a name (e.g. `@QueryParam(schema)`) also declares it, as the
+matching method decorator (`@Query(schema)`) would:
+
+```ts
+const KeyTreeQuery = z.object({ prefix: z.string(), offset: z.coerce.number().default(0) });
+
+@Get('tree')
+tree(@QueryParam(KeyTreeQuery) query: z.infer<typeof KeyTreeQuery>) {}
+```
+
+Query, path, header and cookie values arrive as strings: use `z.coerce.number()`
+(or `z.coerce.boolean()`) for fields that aren't strings.
 
 | Decorator              | Injects                                                                                                       |
 | ---------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `@Param('id')`         | One parsed path param (or all, with no name).                                                                 |
-| `@QueryParam('q')`     | One parsed query field (or the whole query object).                                                           |
+| `@Param('id')`         | One parsed path param; `@Param()` all of them; `@Param(schema)` all + declares `@Params` inline.              |
+| `@QueryParam('q')`     | One parsed query field; `@QueryParam()` the whole query; `@QueryParam(schema)` + declares `@Query` inline.    |
 | `@BodyParam('x')`      | One body field; `@BodyParam()` the whole body; `@BodyParam(schema)` the whole body + declares `@Body` inline. |
-| `@HeaderParam('x-id')` | One request header (parsed by `@Headers` when present, else the raw value).                                   |
-| `@CookieParam('sid')`  | One request cookie (parsed by `@Cookies` when present, else the raw value).                                   |
+| `@HeaderParam('x-id')` | One request header; `@HeaderParam()` all; `@HeaderParam(schema)` + declares `@Headers` inline.                |
+| `@CookieParam('sid')`  | One request cookie; `@CookieParam()` all; `@CookieParam(schema)` + declares `@Cookies` inline.                |
 | `@File('avatar')`      | An uploaded file as a web-standard `File`. See [File uploads](/guide/file-uploads).                           |
 | `@Files('photos')`     | Multiple uploaded files (`File[]`).                                                                           |
 | `@Principal()`         | The authenticated principal. See [Authentication](/guide/authentication).                                     |

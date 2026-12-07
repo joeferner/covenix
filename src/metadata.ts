@@ -149,7 +149,7 @@ export interface ParamMetadata {
   index: number;
   /** Request location the value is read from. */
   source: ParamSource;
-  /** Key name for `param`/`query`/`header` sources; absent otherwise. */
+  /** Key name for `param`/`query`/`header`/`cookie`/`body` sources; absent injects the whole object. */
   name?: string | undefined;
   /**
    * For `body`-sourced file injectors: `'single'` (from `@File`, expects a
@@ -302,24 +302,46 @@ export function addReturnSchema(
   response.schema = schema;
 }
 
-/** Stores the `req.params` schema for a handler. Called by `@Params`. */
+/**
+ * Stores a request-part schema for a handler, refusing a second, different one:
+ * the method decorator (`@Query(schema)`) and the parameter sugar
+ * (`@QueryParam(schema)`) both declare it, and only one can apply.
+ */
+function setPartSchema(
+  target: object,
+  handlerName: string,
+  part: 'params' | 'query' | 'headers' | 'cookies',
+  schema: ZodType,
+  decorators: string,
+): void {
+  const entry = routeEntry(target, handlerName);
+  const existing = entry[part];
+  if (existing && existing !== schema) {
+    throw new Error(
+      `covenix: "${handlerName}" declares its ${part} schema more than once — use either ${decorators}, not both`,
+    );
+  }
+  entry[part] = schema;
+}
+
+/** Stores the `req.params` schema for a handler. Called by `@Params` and `@Param(schema)`. */
 export function setParamsSchema(target: object, handlerName: string, schema: ZodType): void {
-  routeEntry(target, handlerName).params = schema;
+  setPartSchema(target, handlerName, 'params', schema, '@Params(schema) or @Param(schema)');
 }
 
-/** Stores the `req.query` schema for a handler. Called by `@Query`. */
+/** Stores the `req.query` schema for a handler. Called by `@Query` and `@QueryParam(schema)`. */
 export function setQuerySchema(target: object, handlerName: string, schema: ZodType): void {
-  routeEntry(target, handlerName).query = schema;
+  setPartSchema(target, handlerName, 'query', schema, '@Query(schema) or @QueryParam(schema)');
 }
 
-/** Stores the `req.headers` schema for a handler. Called by `@Headers`. */
+/** Stores the `req.headers` schema for a handler. Called by `@Headers` and `@HeaderParam(schema)`. */
 export function setHeadersSchema(target: object, handlerName: string, schema: ZodType): void {
-  routeEntry(target, handlerName).headers = schema;
+  setPartSchema(target, handlerName, 'headers', schema, '@Headers(schema) or @HeaderParam(schema)');
 }
 
-/** Stores the `req.cookies` schema for a handler. Called by `@Cookies`. */
+/** Stores the `req.cookies` schema for a handler. Called by `@Cookies` and `@CookieParam(schema)`. */
 export function setCookiesSchema(target: object, handlerName: string, schema: ZodType): void {
-  routeEntry(target, handlerName).cookies = schema;
+  setPartSchema(target, handlerName, 'cookies', schema, '@Cookies(schema) or @CookieParam(schema)');
 }
 
 /**
