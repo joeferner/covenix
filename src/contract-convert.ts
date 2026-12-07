@@ -50,6 +50,32 @@ function idOf(schema: ZodType): string | undefined {
   return typeof id === 'string' ? id : undefined;
 }
 
+/** The name given to an unnamed `z.json()` schema (in the contract and OpenAPI). */
+export const JSON_VALUE_ID = 'JsonValue';
+
+/**
+ * Whether a schema is `z.json()`: a lazy whose body is the union of string,
+ * number, boolean, null, an array of itself, and a string-keyed record of itself.
+ */
+export function isJsonSchema(schema: ZodType): boolean {
+  const def = defOf(schema);
+  if (def?.type !== 'lazy') {
+    return false;
+  }
+  const inner = (schema as unknown as { _zod: { innerType?: ZodType } })._zod.innerType;
+  const options = inner ? defOf(inner)?.options : undefined;
+  if (!options || options.length !== 6) {
+    return false;
+  }
+  const defs = options.map(defOf);
+  const types = defs.map((d) => d?.type);
+  return (
+    ['string', 'number', 'boolean', 'null'].every((t) => types.includes(t)) &&
+    defs.some((d) => d?.type === 'array' && d.element === schema) &&
+    defs.some((d) => d?.type === 'record' && d.valueType === schema)
+  );
+}
+
 /** The `.describe()` / `.meta({ description })` text of a schema, if any. */
 function descriptionOf(schema: ZodType): string | undefined {
   const description = schema.meta()?.description;
@@ -72,20 +98,56 @@ export class SchemaConverter {
   /** Named schemas collected during conversion, keyed by `.meta({ id })`. */
   public readonly schemas: Record<string, SchemaNode> = {};
   private readonly inProgress = new Set<string>();
+  /** Unnamed schemas being built, to detect recursion that has no name to refer to. */
+  private anonymousInProgress = new Set<ZodType>();
+  /** Names of lazy schemas by def, so an unnamed original resolves to its named clone. */
+  private readonly idsByDef = new Map<object, string>();
 
-  /** Converts a schema, returning a `ref` node for named (`.meta({ id })`) schemas. */
+  /**
+   * Converts a schema, returning a `ref` node for named (`.meta({ id })`) schemas.
+   * An unnamed `z.json()` is named {@link JSON_VALUE_ID}. Any other unnamed
+   * recursive schema throws: a recursive reference needs a name.
+   */
   public toNode(schema: ZodType): SchemaNode {
-    const id = idOf(schema);
-    if (id !== undefined) {
-      // Build the body once; the in-progress guard breaks recursive references.
-      if (!(id in this.schemas) && !this.inProgress.has(id)) {
-        this.inProgress.add(id);
-        this.schemas[id] = this.build(schema);
-        this.inProgress.delete(id);
-      }
-      return { kind: 'ref', id };
+    const def = defOf(schema);
+    const named = idOf(schema);
+    if (named !== undefined && def?.type === 'lazy') {
+      // `.meta({ id })` clones the lazy but shares its def, and the recursion
+      // inside still points at the unnamed original: give that the same name.
+      this.idsByDef.set(def, named);
     }
-    return this.build(schema);
+    const id =
+      named ??
+      (def ? this.idsByDef.get(def) : undefined) ??
+      (isJsonSchema(schema) ? JSON_VALUE_ID : undefined);
+    if (id === undefined) {
+      if (this.anonymousInProgress.has(schema)) {
+        throw new Error(
+          'covenix: recursive schema without a name; name it with .meta({ id }) so the contract can refer to it',
+        );
+      }
+      this.anonymousInProgress.add(schema);
+      try {
+        return this.build(schema);
+      } finally {
+        this.anonymousInProgress.delete(schema);
+      }
+    }
+    // Build the body once; the in-progress guard breaks recursive references.
+    if (!(id in this.schemas) && !this.inProgress.has(id)) {
+      // A cycle through a named schema ends at its `ref`, so unnamed schemas
+      // seen outside it don't count as recursion inside it.
+      const outer = this.anonymousInProgress;
+      this.anonymousInProgress = new Set();
+      this.inProgress.add(id);
+      try {
+        this.schemas[id] = this.build(schema);
+      } finally {
+        this.inProgress.delete(id);
+        this.anonymousInProgress = outer;
+      }
+    }
+    return { kind: 'ref', id };
   }
 
   /** Builds the node for a schema's own structure (no id short-circuit). */
@@ -159,8 +221,12 @@ export class SchemaConverter {
       case 'nonoptional':
       case 'promise':
         return this.inner(def);
-      case 'lazy':
-        return def.getter ? this.toNode(def.getter()) : { kind: 'unknown' };
+      case 'lazy': {
+        // The cached inner schema keeps its identity across reads (the getter may
+        // build a fresh one each call), so recursion through a lazy is detected.
+        const inner = (schema as unknown as { _zod: { innerType?: ZodType } })._zod.innerType;
+        return inner ? this.toNode(inner) : { kind: 'unknown' };
+      }
       // Transforms/pipes/codecs have no statically-derivable output type — fall back.
       default:
         return { kind: 'unsupported', jsonSchema: this.json(schema) };

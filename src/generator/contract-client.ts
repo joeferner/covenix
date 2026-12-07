@@ -172,7 +172,11 @@ function tsType(node: SchemaNode, io: Io = 'output'): string {
     case 'discriminatedUnion':
       return node.variants.length ? `(${node.variants.map(t).join(' | ')})` : 'never';
     case 'record':
-      return `Record<${t(node.key)}, ${t(node.value)}>`;
+      // A string key renders as an index signature: unlike `Record<string, T>`,
+      // it may refer back to the type alias it is part of (e.g. `JsonValue`).
+      return node.key.kind === 'string'
+        ? `{ [key: string]: ${t(node.value)} }`
+        : `Record<${t(node.key)}, ${t(node.value)}>`;
     case 'nullable':
       return `${t(node.inner)} | null`;
     case 'optional':

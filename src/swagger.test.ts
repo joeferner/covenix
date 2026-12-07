@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import SwaggerParser from '@apidevtools/swagger-parser';
 import { z } from 'zod';
 import { generateSwagger, toJsonSchema } from './swagger.js';
 import { apiKey as apiKeyScheme, bearer } from './security.js';
@@ -711,6 +712,88 @@ describe('api.swagger()', () => {
     const fromClasses = generateSwagger([UsersController], info);
 
     expect(fromClasses).toEqual(fromInstance);
+  });
+});
+
+describe('recursive schemas', () => {
+  function docOf(
+    body: z.ZodType,
+    returns: z.ZodType,
+    specVersion?: '3.0',
+  ): ReturnType<typeof generateSwagger> {
+    @Route('t')
+    class C {
+      @Post()
+      @Body(body)
+      @Returns(200, returns)
+      public go(): unknown {
+        return null;
+      }
+    }
+    return generateSwagger([C], undefined, specVersion ? { specVersion } : {});
+  }
+
+  const jsonValue = {
+    anyOf: [
+      { type: 'string' },
+      { type: 'number' },
+      { type: 'boolean' },
+      { type: 'null' },
+      { type: 'array', items: { $ref: '#/components/schemas/JsonValue' } },
+      {
+        type: 'object',
+        propertyNames: { type: 'string' },
+        additionalProperties: { $ref: '#/components/schemas/JsonValue' },
+      },
+    ],
+  };
+
+  it('names an unnamed z.json() component JsonValue, nested or at the root', async () => {
+    const doc = docOf(z.object({ doc: z.json() }), z.json());
+    const post = doc.paths?.['/t']?.post;
+
+    expect(doc.components?.schemas).toEqual({ JsonValue: jsonValue });
+    expect(post?.requestBody).toMatchObject({
+      content: {
+        'application/json': {
+          schema: { properties: { doc: { $ref: '#/components/schemas/JsonValue' } } },
+        },
+      },
+    });
+    expect(post?.responses?.['200']).toMatchObject({
+      content: { 'application/json': { schema: { $ref: '#/components/schemas/JsonValue' } } },
+    });
+    await expect(SwaggerParser.validate(structuredClone(doc))).resolves.toBeDefined();
+    await expect(
+      SwaggerParser.validate(docOf(z.object({ doc: z.json() }), z.json(), '3.0')),
+    ).resolves.toBeDefined();
+  });
+
+  it('refers to a named recursive schema used at the root', async () => {
+    const Node: z.ZodType = z
+      .object({ name: z.string(), children: z.array(z.lazy(() => Node)) })
+      .meta({ id: 'TreeNode' });
+    const doc = docOf(z.object({ ok: z.boolean() }), Node);
+
+    expect(JSON.stringify(doc)).not.toContain('"$ref":"#"');
+    expect(doc.components?.schemas?.['TreeNode']).toMatchObject({
+      properties: {
+        children: { type: 'array', items: { $ref: '#/components/schemas/TreeNode' } },
+      },
+    });
+    await expect(SwaggerParser.validate(structuredClone(doc))).resolves.toBeDefined();
+  });
+
+  it('throws a clear error for an unnamed schema recursing through its root', () => {
+    const Node: z.ZodType = z.object({
+      name: z.string(),
+      get children() {
+        return z.array(Node);
+      },
+    });
+    expect(() => docOf(z.object({ ok: z.boolean() }), Node)).toThrow(
+      /recursive schema without a name/,
+    );
   });
 });
 

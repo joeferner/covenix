@@ -112,6 +112,15 @@ describe('downConvertToV30', () => {
     expect(out).toEqual({ type: 'string', format: 'binary', maxLength: 10 });
   });
 
+  it('drops propertyNames (z.record), which 3.0 lacks', () => {
+    const out = convert({
+      type: 'object',
+      propertyNames: { type: 'string' },
+      additionalProperties: { type: 'number' },
+    });
+    expect(out).toEqual({ type: 'object', additionalProperties: { type: 'number' } });
+  });
+
   it('strips leftover $schema / $id', () => {
     const out = convert({
       $schema: 'https://json-schema.org/draft/2020-12/schema',

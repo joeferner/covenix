@@ -314,6 +314,27 @@ variant drops the `mapping` (the `propertyName` is still emitted). The
 `discriminator` is preserved through the 3.0 down-convert below, and a plain
 `z.union` (no discriminator) stays `anyOf`.
 
+## Recursive schemas
+
+A recursive schema refers to itself, so it needs a component name. Name it with
+`.meta({ id })`:
+
+```typescript
+const TreeNode: z.ZodType = z
+  .object({ name: z.string(), children: z.array(z.lazy(() => TreeNode)) })
+  .meta({ id: 'TreeNode' });
+// → children.items: { $ref: '#/components/schemas/TreeNode' }
+```
+
+`z.json()` (any JSON value) needs no name: it becomes the `JsonValue`
+component, typed in the generated client as
+`string | number | boolean | null | Array<JsonValue> | { [key: string]: JsonValue }`.
+Give it a `.meta({ id })` to use your own name instead.
+
+`generateContract()` (and so the generated client) rejects any other unnamed
+recursive schema, with an error that asks for a name. `swagger()` rejects one
+that recurses through its root.
+
 ## Spec version: 3.1 (default) or 3.0
 
 covenix emits **OpenAPI 3.1.0 by default**. This is its native form: Zod 4's

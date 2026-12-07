@@ -767,3 +767,57 @@ describe('generated clients — JSON media types', () => {
     expect(await api.get({ params: { id: 'x' } })).toEqual({ id: 'x' });
   });
 });
+
+describe('generated clients — recursive z.json() (JsonValue)', () => {
+  @Route('docs')
+  class DocsController {
+    @Post()
+    @Body(z.object({ doc: z.json() }))
+    @Returns(200, z.object({ doc: z.json() }))
+    public save(@BodyParam() body: unknown): unknown {
+      return body;
+    }
+  }
+  const contract = generateContract([DocsController], { title: 'T', version: '1.0.0' });
+
+  it('emits a JsonValue type alias that type-checks under strict mode', () => {
+    const source = generateTypeScriptClient(contract);
+    expect(source).toContain(
+      'export type JsonValue = (string | number | boolean | null | Array<JsonValue> | { [key: string]: JsonValue });',
+    );
+    expect(strictDiagnostics(source)).toEqual([]);
+  });
+
+  it('type-checks the validating client too', () => {
+    // Written inside the repo so `import { z } from 'zod'` resolves.
+    const dir = mkdtempSync(join(process.cwd(), 'covenix-vclient-'));
+    tmpDirs.push(dir);
+    const file = join(dir, 'api.gen.ts');
+    writeFileSync(file, generateTypeScriptClient(contract, { validate: 'zod' }));
+    const program = ts.createProgram([file], {
+      strict: true,
+      target: ts.ScriptTarget.ES2022,
+      module: ts.ModuleKind.NodeNext,
+      moduleResolution: ts.ModuleResolutionKind.NodeNext,
+      lib: ['lib.es2022.d.ts', 'lib.dom.d.ts'],
+      noEmit: true,
+      skipLibCheck: true,
+    });
+    const diagnostics = ts
+      .getPreEmitDiagnostics(program)
+      .map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n'));
+    expect(diagnostics).toEqual([]);
+  });
+
+  it('validates nested JSON at runtime', async () => {
+    interface DocsClient {
+      save(args: { body: { doc: unknown } }): Promise<{ doc: unknown }>;
+    }
+    const doc = { a: [1, 'x', null, { b: true }] };
+    const api = await instantiateValidating<DocsClient>(
+      () => Promise.resolve(jsonResponse(200, { doc })),
+      generateTypeScriptClient(contract, { validate: 'zod' }),
+    );
+    await expect(api.save({ body: { doc } })).resolves.toEqual({ doc });
+  });
+});

@@ -5,6 +5,7 @@ import { isMultipart } from './multipart.js';
 import { downConvertToV30 } from './downconvert.js';
 import { collectDiscriminators, type DiscriminatorInfo } from './discriminator.js';
 import type { SecuritySchemes } from './security.js';
+import { isJsonSchema, JSON_VALUE_ID } from './contract-convert.js';
 
 /**
  * OpenAPI specification version to emit. covenix produces **`'3.1'`** by default
@@ -87,7 +88,91 @@ export function toJsonSchema(schema: ZodType): JsonSchema {
       }
     },
   });
-  return inlineRootRef(json);
+  const rootName = schema.meta()?.id ?? (isJsonSchema(schema) ? JSON_VALUE_ID : undefined);
+  return nameJsonDefs(inlineRootRef(nameRootCycle(json, rootName)));
+}
+
+/** Rewrites every `$ref` equal to `from` into `to`, in place. */
+function replaceRefs(node: unknown, from: string, to: string): void {
+  if (Array.isArray(node)) {
+    node.forEach((child) => replaceRefs(child, from, to));
+    return;
+  }
+  if (node !== null && typeof node === 'object') {
+    const obj = node as Record<string, unknown>;
+    if (obj['$ref'] === from) {
+      obj['$ref'] = to;
+    }
+    for (const value of Object.values(obj)) {
+      replaceRefs(value, from, to);
+    }
+  }
+}
+
+/**
+ * Gives a root that refers to itself (`$ref: '#'`, how Zod spells recursion
+ * through the root) a `$defs` entry under `name`, and points the references
+ * there: once the schema is placed inside an OpenAPI document, `#` would mean
+ * the document itself. Without a name the schema is returned as is.
+ */
+function nameRootCycle(json: JsonSchema, name: unknown): JsonSchema {
+  if (typeof name !== 'string' || !JSON.stringify(json).includes('"$ref":"#"')) {
+    return json;
+  }
+  const root = json as unknown as Record<string, unknown>;
+  const { $schema: _schema, $defs: rootDefs, ...body } = root;
+  const defs = {
+    ...((rootDefs as Record<string, unknown> | undefined) ?? {}),
+    [name]: structuredClone(body),
+  };
+  const named = { ...root, $defs: defs };
+  replaceRefs(named, '#', `#/$defs/${name}`);
+  return named as unknown as JsonSchema;
+}
+
+/**
+ * Whether a JSON Schema is the conversion of `z.json()`: an `anyOf` of string,
+ * number, boolean, null, an array of `self` and an object of `self`.
+ */
+function isJsonValueSchema(body: unknown, self: string): boolean {
+  const branches = (body as Record<string, unknown> | null)?.['anyOf'];
+  if (!Array.isArray(branches) || branches.length !== 6) {
+    return false;
+  }
+  const items = branches as Record<string, unknown>[];
+  const hasType = (type: string): boolean => items.some((b) => b['type'] === type);
+  const refersToSelf = (value: unknown): boolean =>
+    (value as Record<string, unknown> | undefined)?.['$ref'] === self;
+  return (
+    ['string', 'number', 'boolean', 'null'].every(hasType) &&
+    items.some((b) => b['type'] === 'array' && refersToSelf(b['items'])) &&
+    items.some((b) => b['type'] === 'object' && refersToSelf(b['additionalProperties']))
+  );
+}
+
+/**
+ * Renames the `__schemaN` definitions Zod invents for an unnamed `z.json()` to
+ * {@link JSON_VALUE_ID}, so the OpenAPI component (and generated clients) get a
+ * meaningful name.
+ */
+function nameJsonDefs(json: JsonSchema): JsonSchema {
+  const defs = (json as unknown as Record<string, unknown>)['$defs'] as
+    | Record<string, unknown>
+    | undefined;
+  if (!defs) {
+    return json;
+  }
+  for (const [name, body] of Object.entries(defs)) {
+    const ref = `#/$defs/${name}`;
+    if (!/^__schema\d+$/.test(name) || !isJsonValueSchema(body, ref)) {
+      continue;
+    }
+    delete defs[name];
+    replaceRefs(body, ref, `#/$defs/${JSON_VALUE_ID}`);
+    defs[JSON_VALUE_ID] = body;
+    replaceRefs(json, ref, `#/$defs/${JSON_VALUE_ID}`);
+  }
+  return json;
 }
 
 /**
@@ -346,7 +431,7 @@ class DocumentBuilder {
     // Record any named discriminated unions reachable from here (incl. nested),
     // so `discriminator` can be attached once every component is registered.
     collectDiscriminators(schema, this.discriminators);
-    const id = schema.meta()?.id;
+    const id = schema.meta()?.id ?? (isJsonSchema(schema) ? JSON_VALUE_ID : undefined);
     if (typeof id === 'string') {
       this.schemas[id] = asSchemaObject(json);
       return { $ref: `#/components/schemas/${id}` } as OpenAPIV3_1.SchemaObject;
@@ -425,6 +510,13 @@ class DocumentBuilder {
 
   /** Moves nested `$defs` into components, strips `$schema`, and rewrites refs. */
   private hoist(json: JsonObject): void {
+    if (JSON.stringify(json).includes('"$ref":"#"')) {
+      // An unnamed schema recursing through its root: `#` would mean the OpenAPI
+      // document itself, and there is no component name to point at instead.
+      throw new Error(
+        'covenix: recursive schema without a name; name it with .meta({ id }) so the document can refer to it',
+      );
+    }
     const defs = json['$defs'] as Record<string, JsonObject> | undefined;
     if (defs) {
       for (const [name, def] of Object.entries(defs)) {

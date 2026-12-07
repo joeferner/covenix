@@ -231,6 +231,67 @@ describe('schema-node fidelity', () => {
   });
 });
 
+describe('recursive schemas', () => {
+  function contractOf(schema: z.ZodType): ReturnType<typeof generateContract> {
+    @Route('t')
+    class C {
+      @Post()
+      @Body(z.object({ value: schema }))
+      @Returns(200, z.object({ ok: z.boolean() }))
+      public go(): unknown {
+        return null;
+      }
+    }
+    return generateContract([C]);
+  }
+
+  it('names an unnamed z.json() JsonValue and refers to it recursively', () => {
+    const contract = contractOf(z.json());
+    expect(op(contract, 'go').body?.schema).toMatchObject({
+      properties: { value: { schema: { kind: 'ref', id: 'JsonValue' } } },
+    });
+    expect(contract.schemas['JsonValue']).toEqual({
+      kind: 'union',
+      variants: [
+        { kind: 'string' },
+        { kind: 'number' },
+        { kind: 'boolean' },
+        { kind: 'null' },
+        { kind: 'array', element: { kind: 'ref', id: 'JsonValue' } },
+        { kind: 'record', key: { kind: 'string' }, value: { kind: 'ref', id: 'JsonValue' } },
+      ],
+    });
+  });
+
+  it('keeps the .meta({ id }) of a named z.json()', () => {
+    const contract = contractOf(z.json().meta({ id: 'Document' }));
+    expect(contract.schemas).toHaveProperty('Document');
+    expect(contract.schemas).not.toHaveProperty('JsonValue');
+  });
+
+  it('refers to a named recursive z.lazy() schema', () => {
+    const Node: z.ZodType = z
+      .object({ name: z.string(), children: z.array(z.lazy(() => Node)) })
+      .meta({ id: 'TreeNode' });
+    const contract = contractOf(Node);
+    expect(contract.schemas['TreeNode']).toMatchObject({
+      properties: {
+        children: { schema: { kind: 'array', element: { kind: 'ref', id: 'TreeNode' } } },
+      },
+    });
+  });
+
+  it('throws a clear error for an unnamed recursive schema', () => {
+    const Node: z.ZodType = z.object({
+      name: z.string(),
+      get children() {
+        return z.array(Node);
+      },
+    });
+    expect(() => contractOf(Node)).toThrow(/recursive schema without a name.*\.meta\(\{ id \}\)/);
+  });
+});
+
 describe('file and sse responses', () => {
   it('records file and sse response bodies', () => {
     @Route('r')

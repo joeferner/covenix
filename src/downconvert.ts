@@ -17,7 +17,8 @@ import type { OpenAPIV3_1 } from 'openapi-types';
  * - **`const`** → single-value `enum`.
  * - **schema `examples`** (array) → 3.0 singular `example`.
  * - drops 3.1-only `contentEncoding`/`contentMediaType` (binary stays
- *   `type: string, format: binary`) and any leftover `$schema`/`$id`.
+ *   `type: string, format: binary`), `propertyNames` (from `z.record()`), and
+ *   any leftover `$schema`/`$id`.
  */
 type JsonObject = Record<string, unknown>;
 
@@ -130,6 +131,9 @@ function convertSchema(node: unknown): void {
 
   delete node['contentEncoding'];
   delete node['contentMediaType'];
+  // `z.record()` constrains keys with `propertyNames`, which 3.0 lacks; JSON
+  // object keys are strings anyway.
+  delete node['propertyNames'];
   delete node['$schema'];
   delete node['$id'];
 }
