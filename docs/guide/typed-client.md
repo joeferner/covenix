@@ -60,7 +60,10 @@ the same way you'd regenerate any codegen output.
 Operations are **grouped by their first `@Tags` tag** (`api.users.get(...)`);
 untagged operations sit at the client root. Each method takes a single typed
 `{ params, query, body, headers }` object — and only the keys that operation
-actually declares are present (required or optional per the contract):
+actually declares are present (required or optional per the contract). A
+method is named after its handler or `@OperationId`, and names only need to be
+unique within a group, so `api.users.list()` and `api.tags.list()` can sit side
+by side (see [Operation names](/guide/route-handlers#operation-names)):
 
 ```typescript
 // path param

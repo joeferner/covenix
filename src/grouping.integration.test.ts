@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import express from 'express';
 import request from 'supertest';
 import { z } from 'zod';
-import { Get, OperationId, Returns, Route } from './decorators.js';
+import { Get, OperationId, Returns, Route, Tags } from './decorators.js';
+import { generateTypeScriptClient } from './generator/contract-client.js';
 import { Covenix } from './covenix.js';
 import { generateSwagger } from './swagger.js';
 import { generateContract } from './contract.js';
@@ -237,5 +238,145 @@ describe('operationIds — uniqueness and operationIdPrefix', () => {
     expect(() =>
       api().register(new UsersController()).register(new TeamsController()),
     ).not.toThrow();
+  });
+});
+
+describe('operationIds — the same handler name in different tags (#86)', () => {
+  const Names = z.array(z.string());
+
+  @Route('people')
+  @Tags('Users')
+  class TaggedUsers {
+    @Get()
+    @Returns(200, Names)
+    public list(): unknown {
+      return [];
+    }
+
+    @Get('me')
+    @Returns(200, Names)
+    public me(): unknown {
+      return [];
+    }
+  }
+
+  @Route('labels')
+  @Tags('Tag Admin')
+  class TaggedTags {
+    @Get()
+    @Returns(200, Names)
+    public list(): unknown {
+      return [];
+    }
+  }
+
+  @Route('plain')
+  class Untagged {
+    @Get()
+    @Returns(200, Names)
+    public list(): unknown {
+      return [];
+    }
+  }
+
+  const info = { title: 'T', version: '1.0.0' };
+  const api = (): Covenix => new Covenix({ info });
+  const ids = (instance: Covenix): Record<string, string | undefined> =>
+    Object.fromEntries(
+      Object.entries(instance.swagger().paths ?? {}).map(([path, item]) => [
+        path,
+        item?.get?.operationId,
+      ]),
+    );
+
+  it('puts the tag group in front of a shared name, for every tagged operation using it', () => {
+    const instance = api()
+      .register(new TaggedUsers())
+      .register(new TaggedTags())
+      .register(new Untagged());
+    expect(ids(instance)).toEqual({
+      '/people': 'users_list',
+      '/people/me': 'me', // unique: unchanged
+      '/labels': 'tagAdmin_list',
+      '/plain': 'list', // untagged: the client root keeps the bare name
+    });
+  });
+
+  it('does not depend on registration order', () => {
+    const a = api().register(new TaggedUsers()).register(new TaggedTags());
+    const b = api().register(new TaggedTags()).register(new TaggedUsers());
+    expect(ids(a)).toEqual(ids(b));
+  });
+
+  it('keeps the bare name as the client method, within its tag group', () => {
+    const instance = api().register(new TaggedUsers()).register(new TaggedTags());
+    const ops = instance.contract().operations;
+    expect(ops.map((op) => [op.operationId, op.clientName])).toEqual([
+      ['users_list', 'list'],
+      ['me', undefined],
+      ['tagAdmin_list', 'list'],
+    ]);
+    const client = generateTypeScriptClient(instance.contract());
+    expect(client).toMatch(
+      /\n {4}users: \{\n {6}list: method\(\{ method: "get", path: "\/people" \}\),/,
+    );
+    expect(client).toMatch(
+      /\n {4}tagAdmin: \{\n {6}list: method\(\{ method: "get", path: "\/labels" \}\),/,
+    );
+    expect(client).not.toContain('users_list');
+  });
+
+  it('matches static generation', () => {
+    const instance = api().register(new TaggedUsers()).register(new TaggedTags());
+    expect(generateSwagger([TaggedUsers, TaggedTags], info)).toEqual(instance.swagger());
+    expect(generateContract([TaggedUsers, TaggedTags], info)).toEqual(instance.contract());
+  });
+
+  it('still throws for a duplicate within one tag, where the client would lose one', () => {
+    @Route('more-people')
+    @Tags('Users')
+    class MoreUsers {
+      @Get()
+      @Returns(200, Names)
+      public list(): unknown {
+        return [];
+      }
+    }
+    expect(() => api().register(new TaggedUsers()).register(new MoreUsers())).toThrow(
+      /duplicate operationId "list" in tag "Users":\n {2}TaggedUsers\.list \(GET \/people\)\n {2}MoreUsers\.list \(GET \/more-people\)/,
+    );
+  });
+
+  it('throws when a derived operationId is taken by another operation', () => {
+    @Route('odd')
+    class Odd {
+      @Get()
+      @OperationId('users_list')
+      @Returns(200, Names)
+      public odd(): unknown {
+        return [];
+      }
+    }
+    expect(() =>
+      api().register(new TaggedUsers()).register(new TaggedTags()).register(new Odd()),
+    ).toThrow(/duplicate operationId "users_list"/);
+  });
+
+  it('uses an explicit @OperationId as the client name too', () => {
+    @Route('teams')
+    @Tags('Users')
+    class Teams {
+      @Get()
+      @OperationId('listTeams')
+      @Returns(200, Names)
+      public list(): unknown {
+        return [];
+      }
+    }
+    const instance = api().register(new TaggedUsers()).register(new Teams());
+    expect(ids(instance)['/teams']).toBe('listTeams');
+    expect(instance.contract().operations.find((op) => op.path === '/teams')).not.toHaveProperty(
+      'clientName',
+    );
   });
 });

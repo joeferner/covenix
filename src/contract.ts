@@ -9,7 +9,7 @@ import {
   type OpenApiInfo,
   type StaticController,
 } from './swagger.js';
-import { assertUniqueOperationIds, operationIdFor } from './operation-id.js';
+import { resolveOperationNames } from './operation-id.js';
 
 /**
  * The covenix **contract** — a high-fidelity, language-agnostic intermediate
@@ -201,6 +201,12 @@ export const ContractResponseSchema = z.object({
 /** A single API operation (one route), with its request/response schemas. */
 export const ContractOperationSchema = z.object({
   operationId: z.string(),
+  /**
+   * The generated client's method name, when it differs from the operationId:
+   * an operationId that names a tag group in front (`users_list`) because
+   * another group has an operation of the same name. Unique within the group.
+   */
+  clientName: z.string().optional(),
   method: MethodSchema,
   path: z.string(),
   tags: z.array(z.string()).optional(),
@@ -324,15 +330,20 @@ export function generateContractDocument(
   info: OpenApiInfo,
   options: ContractOptions = {},
 ): CovenixContract {
-  assertUniqueOperationIds(sources);
+  const names = resolveOperationNames(sources);
   const convert = new SchemaConverter();
   const operations: ContractOperation[] = [];
 
-  for (const { prototype: proto, basePrefix, operationIdPrefix } of sources) {
+  for (const [index, { prototype: proto, basePrefix }] of sources.entries()) {
     const prefix = basePrefix ? `${basePrefix}/${getPrefix(proto)}` : getPrefix(proto);
-    for (const route of getRoutes(proto)) {
+    for (const [routeIndex, route] of getRoutes(proto).entries()) {
+      const { operationId, clientName } = names[index]?.[routeIndex] ?? {
+        operationId: '',
+        clientName: '',
+      };
       const operation: ContractOperation = {
-        operationId: operationIdFor(route, operationIdPrefix),
+        operationId,
+        ...(clientName !== operationId ? { clientName } : {}),
         method: route.method,
         path: contractPath(prefix, route.path),
         responses: Object.fromEntries(

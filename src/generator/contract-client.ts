@@ -5,6 +5,7 @@ import type {
   SchemaNode,
   CovenixContract,
 } from '../contract.js';
+import { tagGroupKey } from '../operation-id.js';
 import { RUNTIME } from './runtime.js';
 import { VALIDATING_RUNTIME, emitValidators, specValidators } from './validating.js';
 
@@ -94,6 +95,11 @@ interface OperationGroup {
   operations: ContractOperation[];
 }
 
+/** An operation's method name in the client (its group already names the tag). */
+function clientName(op: ContractOperation): string {
+  return op.clientName ?? op.operationId;
+}
+
 /** Splits operations into root (untagged) and tag groups (keyed by first tag). */
 function groupOperations(operations: ContractOperation[]): {
   root: ContractOperation[];
@@ -107,7 +113,7 @@ function groupOperations(operations: ContractOperation[]): {
       root.push(op);
       continue;
     }
-    const key = groupKey(tag);
+    const key = tagGroupKey(tag);
     const list = byKey.get(key) ?? [];
     list.push(op);
     byKey.set(key, list);
@@ -116,14 +122,6 @@ function groupOperations(operations: ContractOperation[]): {
     root,
     groups: [...byKey.entries()].map(([key, ops]) => ({ key, operations: ops })),
   };
-}
-
-/** Turns a tag into a camelCase client key (`User Management` → `userManagement`). */
-function groupKey(tag: string): string {
-  const camel = tag.replace(/[^A-Za-z0-9]+(.)?/g, (_m, c: string | undefined) =>
-    c ? c.toUpperCase() : '',
-  );
-  return camel.charAt(0).toLowerCase() + camel.slice(1);
 }
 
 // ---------------------------------------------------------------------------
@@ -517,7 +515,7 @@ function emitClientInterface(root: ContractOperation[], groups: OperationGroup[]
       description: op.description,
       deprecated: op.deprecated,
     });
-    return `${doc}${indent}${op.operationId}: ${methodType(op)};`;
+    return `${doc}${indent}${clientName(op)}: ${methodType(op)};`;
   };
   const lines = root.map((op) => method(op, '  '));
   for (const group of groups) {
@@ -552,11 +550,11 @@ function emitFactory(
   validate: boolean,
 ): string {
   const rootLines = root.map(
-    (op) => `    ${op.operationId}: method(${specLiteral(op, validate)}),`,
+    (op) => `    ${clientName(op)}: method(${specLiteral(op, validate)}),`,
   );
   for (const group of groups) {
     const inner = group.operations
-      .map((op) => `      ${op.operationId}: method(${specLiteral(op, validate)}),`)
+      .map((op) => `      ${clientName(op)}: method(${specLiteral(op, validate)}),`)
       .join('\n');
     rootLines.push(`    ${group.key}: {\n${inner}\n    },`);
   }
