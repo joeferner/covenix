@@ -1,5 +1,6 @@
 import type { Request } from 'express';
 import type { OpenAPIV3_1 } from 'openapi-types';
+import type { RouteMetadata, SecurityRequirement } from './metadata.js';
 
 /** An OpenAPI security scheme definition (the `components.securitySchemes` value). */
 export type SecuritySchemeObject = OpenAPIV3_1.SecuritySchemeObject;
@@ -47,6 +48,63 @@ export interface SecurityScheme {
 
 /** The `security` map passed to `new Covenix({ security })`, keyed by scheme name. */
 export type SecurityConfig = Record<string, SecurityScheme>;
+
+/**
+ * The security every route gets unless it declares its own `@Security` (method
+ * or class) or is `@Public()`: alternatives (OR), each a scheme name or a scheme
+ * with the scopes it requires.
+ *
+ * @example
+ * ```ts
+ * new Covenix({ info, security: { session }, defaultSecurity: ['session'] });
+ * ```
+ */
+export type DefaultSecurity = (string | { scheme: string; scopes?: string[] })[];
+
+/** The security that applies to one route, once defaults are folded in. */
+export interface EffectiveSecurity {
+  /** The requirements to run (alternatives, OR); empty when the route is open. */
+  requirements: SecurityRequirement[];
+  /** Whether anonymous requests are let in when no requirement is satisfied. */
+  anonymous: boolean;
+  /**
+   * Where the requirements come from: the route (its own or its class's
+   * `@Security`), the instance's `defaultSecurity`, `@Public()`, or nowhere.
+   */
+  source: 'route' | 'default' | 'public' | 'none';
+}
+
+/** Normalizes a {@link DefaultSecurity} to requirements. */
+export function defaultRequirements(defaults: DefaultSecurity | undefined): SecurityRequirement[] {
+  return (defaults ?? []).map((entry) =>
+    typeof entry === 'string'
+      ? { scheme: entry, scopes: [] }
+      : { scheme: entry.scheme, scopes: entry.scopes ?? [] },
+  );
+}
+
+/**
+ * Resolves the security of a route: its own (or its class's) `@Security`, else
+ * the `defaultSecurity`, unless it is `@Public()`; `@AllowAnonymous()` adds the
+ * anonymous alternative.
+ */
+export function effectiveSecurity(
+  route: Pick<RouteMetadata, 'security' | 'public' | 'allowAnonymous'>,
+  defaults: DefaultSecurity | undefined,
+): EffectiveSecurity {
+  if (route.public) {
+    return { requirements: [], anonymous: false, source: 'public' };
+  }
+  const anonymous = route.allowAnonymous === true;
+  if (route.security && route.security.length > 0) {
+    return { requirements: route.security, anonymous, source: 'route' };
+  }
+  const requirements = defaultRequirements(defaults);
+  if (requirements.length > 0) {
+    return { requirements, anonymous, source: 'default' };
+  }
+  return { requirements: [], anonymous, source: 'none' };
+}
 
 /** The OpenAPI options shared by every scheme builder. */
 export interface SchemeOptions {

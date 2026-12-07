@@ -76,9 +76,17 @@ export interface RouteMetadata {
   /**
    * Security requirements (from `@Security`), each a scheme name + required
    * scopes. Stacked `@Security` decorators are alternatives (OR); the route is
-   * allowed if any one is satisfied. Empty/absent means the route is public.
+   * allowed if any one is satisfied. Absent means the route falls back to the
+   * instance's `defaultSecurity` (if any), unless it is {@link RouteMetadata.public}.
    */
   security?: SecurityRequirement[] | undefined;
+  /** `@Public()`: the route needs no authentication, even under `defaultSecurity`. */
+  public?: true | undefined;
+  /**
+   * `@AllowAnonymous()`: the route's requirements (its own, its class's, or the
+   * `defaultSecurity`) run when they can, and anonymous requests are let in.
+   */
+  allowAnonymous?: true | undefined;
   /**
    * Express middleware (from `@Use`) to run before the handler — class-level
    * first, then method-level, in source order.
@@ -195,6 +203,8 @@ interface RouteEntry {
   deprecated?: boolean;
   examples?: ExampleMetadata[];
   security?: SecurityRequirement[];
+  public?: true;
+  allowAnonymous?: true;
   middleware?: RequestHandler[];
   paramInjections?: ParamMetadata[];
 }
@@ -204,6 +214,8 @@ interface ControllerEntry {
   prefix?: string;
   tags?: string[];
   security?: SecurityRequirement[];
+  public?: true;
+  allowAnonymous?: true;
   middleware?: RequestHandler[];
   /** Shared responses (class-level `@Returns`) merged into every route in the class. */
   commonResponses?: Record<number, ResponseMetadata>;
@@ -471,7 +483,46 @@ export function addSecurity(
 ): void {
   const entry =
     handlerName === undefined ? controllerEntry(target) : routeEntry(target, handlerName);
+  if (entry.public) {
+    throw conflict(target, handlerName, '@Security', '@Public');
+  }
   (entry.security ??= []).unshift(requirement);
+}
+
+/** The error for two security decorators that contradict each other on one target. */
+function conflict(target: object, handlerName: string | undefined, a: string, b: string): Error {
+  const name =
+    handlerName ?? (target.constructor as { name?: string } | undefined)?.name ?? 'controller';
+  return new Error(`covenix: "${name}" has both ${a} and ${b}; they contradict each other`);
+}
+
+/**
+ * Marks a route (or, with `handlerName` omitted, every route of a class) as
+ * needing no authentication. Called by `@Public`.
+ */
+export function setPublic(target: object, handlerName: string | undefined): void {
+  const entry =
+    handlerName === undefined ? controllerEntry(target) : routeEntry(target, handlerName);
+  if (entry.security) {
+    throw conflict(target, handlerName, '@Public', '@Security');
+  }
+  if (entry.allowAnonymous) {
+    throw conflict(target, handlerName, '@Public', '@AllowAnonymous');
+  }
+  entry.public = true;
+}
+
+/**
+ * Lets anonymous requests into a route (or every route of a class) whose
+ * security requirements otherwise apply. Called by `@AllowAnonymous`.
+ */
+export function setAllowAnonymous(target: object, handlerName: string | undefined): void {
+  const entry =
+    handlerName === undefined ? controllerEntry(target) : routeEntry(target, handlerName);
+  if (entry.public) {
+    throw conflict(target, handlerName, '@AllowAnonymous', '@Public');
+  }
+  entry.allowAnonymous = true;
 }
 
 /**
@@ -552,6 +603,28 @@ export function getParams(target: object, handlerName: string): ParamMetadata[] 
 }
 
 /**
+ * Folds class-level security onto a route. The method wins: its own `@Security`
+ * or `@Public` overrides the class's. A class-level `@Public` therefore yields to
+ * a method's `@Security`, and a method's `@Public` to nothing. `@AllowAnonymous`
+ * applies from either level, unless the route ends up public.
+ */
+function routeSecurity(
+  entry: RouteEntry,
+  controller: ControllerEntry,
+): Pick<RouteMetadata, 'security' | 'public' | 'allowAnonymous'> {
+  const isPublic = entry.public === true || (!entry.security && controller.public === true);
+  if (isPublic) {
+    return { public: true };
+  }
+  const security = entry.security ?? controller.security;
+  const allowAnonymous = entry.allowAnonymous === true || controller.allowAnonymous === true;
+  return {
+    ...(security ? { security } : {}),
+    ...(allowAnonymous ? { allowAnonymous: true } : {}),
+  };
+}
+
+/**
  * Assembles {@link RouteMetadata}[] at read time from each route's stored entry.
  * The handler-name list is the source of truth for which methods are routes;
  * class-level tags/security are folded onto every route so each result is
@@ -564,7 +637,6 @@ export function getRoutes(target: object): RouteMetadata[] {
   const names = (Reflect.getOwnMetadata(HANDLER_NAMES_KEY, target) ?? []) as string[];
   const controller = readController(target) ?? {};
   const tags = controller.tags && controller.tags.length > 0 ? controller.tags : undefined;
-  const classSecurity = controller.security;
   const classMiddleware = controller.middleware ?? [];
   const commonResponses = controller.commonResponses ?? {};
   return names.map((handlerName) => {
@@ -589,8 +661,7 @@ export function getRoutes(target: object): RouteMetadata[] {
       operationId: entry.operationId,
       deprecated: entry.deprecated,
       examples: entry.examples,
-      // A method's own @Security overrides the class-level default.
-      security: entry.security ?? classSecurity,
+      ...routeSecurity(entry, controller),
       middleware: middleware.length > 0 ? middleware : undefined,
     } satisfies RouteMetadata;
   });

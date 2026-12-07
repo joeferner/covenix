@@ -167,6 +167,68 @@ export const Authenticated = () =>
 
 `@Authenticated()` then works on a controller class or a single route.
 
+## Default security and `@Public()`
+
+When nearly every route needs authentication, set `defaultSecurity` on the
+instance instead of decorating each controller. It applies to every route that
+has no `@Security` of its own (on the method or its class), so a forgotten
+decorator no longer ships an open endpoint. Opt a route out with `@Public()`:
+
+```typescript
+const api = new Covenix({
+  info,
+  security: { session: apiKey({ in: 'cookie', name: 'session' }, lookupSession) },
+  defaultSecurity: ['session'], // or [{ scheme: 'session', scopes: ['read'] }]
+});
+
+@Route('auth')
+class AuthController {
+  @Post('login')
+  @Public() // no authentication at all
+  login() {}
+
+  @Get('me')
+  me(@Principal() user: User) {} // session, from defaultSecurity
+}
+```
+
+- A route's own `@Security` (method or class) replaces the default.
+- `@Public()` works on a method or a class. A method's `@Security` overrides a
+  class-level `@Public()`.
+- In OpenAPI, the default is the document-level `security`, and a `@Public()`
+  route has `security: []`.
+- A `defaultSecurity` scheme missing from `security` throws when the routes are
+  mounted. `@Public()` together with `@Security` on the same method (or class)
+  throws as soon as the class is defined.
+
+## Optional authentication: `@AllowAnonymous()`
+
+Some routes behave differently for signed-in callers but stay open to everyone.
+`@AllowAnonymous()` runs the route's security as usual (its own `@Security`, its
+class's, or `defaultSecurity`) and injects the principal when a scheme accepts
+the request. When every scheme returns `null`/`undefined`, the request goes
+through anonymously and `@Principal()` is `undefined`:
+
+```typescript
+@Get('status')
+@AllowAnonymous()
+status(@Principal() user: User | undefined) {
+  return { authenticated: user !== undefined };
+}
+```
+
+A scheme that **throws** still rejects the request, so the handler decides what
+an invalid credential means: `return null` to treat it as anonymous, or throw
+(e.g. `new SecurityError(401, 'Invalid token')`) to reject it. A thrown `403`
+is always a `403`.
+
+In OpenAPI, the operation lists `{}` as an extra alternative
+(`security: [{ session: [] }, {}]`), the standard way to mark authentication as
+optional; the contract marks it `allowAnonymous: true`. Type the principal
+parameter as `T | undefined` yourself: parameter decorators can't change it.
+`@AllowAnonymous()` on a route with no security at all (no `@Security` and no
+`defaultSecurity`) throws when the routes are mounted.
+
 ## Errors
 
 covenix throws [`SecurityError`](/api/classes/SecurityError) (`401`, or `403` when

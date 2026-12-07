@@ -26,7 +26,12 @@ import { SseEvent } from './sse.js';
 import { getMultipartFields, type MultipartFileField } from './multipart.js';
 import { assertValidBodyParams } from './route-validation.js';
 import { mountDocs, type ServeDocsOptions } from './serve-docs.js';
-import type { SecurityConfig } from './security.js';
+import {
+  defaultRequirements,
+  effectiveSecurity,
+  type DefaultSecurity,
+  type SecurityConfig,
+} from './security.js';
 import type { OpenAPIV3_1 } from 'openapi-types';
 import {
   generateOpenApiDocument,
@@ -87,6 +92,18 @@ export interface CovenixOptions {
    * The scheme definitions are emitted under `components.securitySchemes`.
    */
   security?: SecurityConfig;
+  /**
+   * The security every route gets unless it declares its own `@Security` (on the
+   * method or its class) or is `@Public()`: scheme names from `security`, or
+   * `{ scheme, scopes }`, as alternatives (OR). Emitted as the document-level
+   * `security` in OpenAPI. `@AllowAnonymous()` makes it optional for a route.
+   *
+   * @example
+   * ```ts
+   * new Covenix({ info, security: { session: apiKey(...) }, defaultSecurity: ['session'] });
+   * ```
+   */
+  defaultSecurity?: DefaultSecurity;
 }
 
 /** A controller handler method, called with the assembled argument list. */
@@ -951,6 +968,7 @@ export class Covenix {
       : undefined;
     return generateOpenApiDocument(sources, this.options.info, {
       securitySchemes,
+      defaultSecurity: this.options.defaultSecurity,
       specVersion: options.specVersion,
       servers: this.options.servers,
       externalDocs: this.options.externalDocs,
@@ -970,7 +988,10 @@ export class Covenix {
    */
   public contract(options: ContractOptions = {}): CovenixContract {
     const sources = this.sources();
-    return generateContractDocument(sources, this.options.info, options);
+    return generateContractDocument(sources, this.options.info, {
+      defaultSecurity: this.options.defaultSecurity,
+      ...options,
+    });
   }
 
   /**
@@ -1036,6 +1057,14 @@ export class Covenix {
    * @returns This instance, for chaining.
    */
   public mount(router: IRouter, options: MountOptions = {}): this {
+    // A typo in defaultSecurity would fail every route it applies to: catch it now.
+    for (const { scheme } of defaultRequirements(this.options.defaultSecurity)) {
+      if (!this.options.security?.[scheme]) {
+        throw new Error(
+          `covenix: defaultSecurity names scheme "${scheme}", which is not in the security option`,
+        );
+      }
+    }
     // Methods per Express path, in registration order, for `methodNotAllowed`.
     const methodsByPath = new Map<string, Set<string>>();
     for (const { instance, prefix: basePrefix } of this.controllers) {
@@ -1055,8 +1084,14 @@ export class Covenix {
         const middlewares: RequestHandler[] = [];
         // Chain order: security → @Use → multipart → handler.
         // Authenticate first — reject unauthorized requests before anything else.
-        if (route.security && route.security.length > 0) {
-          middlewares.push(this.securityMiddleware(route.security));
+        const security = effectiveSecurity(route, this.options.defaultSecurity);
+        if (security.anonymous && security.requirements.length === 0) {
+          throw new Error(
+            `covenix: @AllowAnonymous on "${route.handlerName}" has no effect: the route has no @Security and there is no defaultSecurity`,
+          );
+        }
+        if (security.requirements.length > 0) {
+          middlewares.push(this.securityMiddleware(security.requirements, security.anonymous));
         }
         // User middleware (@Use) — auth has run, body not yet parsed.
         if (route.middleware && route.middleware.length > 0) {
@@ -1089,9 +1124,12 @@ export class Covenix {
    * `@Security` = OR) until one succeeds, stashes the principal on the request,
    * and rejects otherwise.
    */
-  private securityMiddleware(requirements: SecurityRequirement[]): RequestHandler {
+  private securityMiddleware(
+    requirements: SecurityRequirement[],
+    anonymous: boolean,
+  ): RequestHandler {
     return (req, _res, next) => {
-      this.authenticate(requirements, req).then((principal) => {
+      this.authenticate(requirements, req, anonymous).then((principal) => {
         (req as unknown as Record<symbol, unknown>)[COVENIX_PRINCIPAL] = principal;
         next();
       }, next);
@@ -1105,10 +1143,19 @@ export class Covenix {
    * error (e.g. a `403`) is preserved. A reported `401` gets a `WWW-Authenticate`
    * header listing the challenges of every scheme that failed with `401`, unless
    * the error already has one.
+   *
+   * With `anonymous` (`@AllowAnonymous`), a request no scheme accepts goes through
+   * with an `undefined` principal, as long as every scheme returned
+   * `null`/`undefined`; a scheme that threw still rejects it, with that error.
    */
-  private async authenticate(requirements: SecurityRequirement[], req: Request): Promise<unknown> {
+  private async authenticate(
+    requirements: SecurityRequirement[],
+    req: Request,
+    anonymous = false,
+  ): Promise<unknown> {
     const config = this.options.security ?? {};
     let firstFailure: Error | undefined;
+    let firstThrown: Error | undefined;
     const challenges = new Set<string>();
     for (const requirement of requirements) {
       const scheme = config[requirement.scheme];
@@ -1125,13 +1172,17 @@ export class Covenix {
       } catch (err) {
         // Preserve a thrown error (e.g. http-errors / SecurityError with a status).
         failure = err instanceof Error ? err : new Error(String(err));
+        firstThrown ??= failure;
       }
       firstFailure ??= failure;
       if (scheme.challenge && errorStatus(failure) === 401) {
         challenges.add(scheme.challenge);
       }
     }
-    const error = firstFailure ?? new SecurityError(401);
+    if (anonymous && firstThrown === undefined) {
+      return undefined;
+    }
+    const error = (anonymous ? firstThrown : firstFailure) ?? new SecurityError(401);
     if (challenges.size > 0 && errorStatus(error) === 401) {
       addChallenge(error, [...challenges].join(', '));
     }

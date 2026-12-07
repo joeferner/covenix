@@ -1,5 +1,6 @@
 import { z, type ZodType } from 'zod';
-import { getPrefix, getRoutes, type ResponseMetadata } from './metadata.js';
+import { getPrefix, getRoutes, type ResponseMetadata, type RouteMetadata } from './metadata.js';
+import { effectiveSecurity, type DefaultSecurity } from './security.js';
 import { isMultipart } from './multipart.js';
 import { SchemaConverter } from './contract-convert.js';
 import {
@@ -212,7 +213,10 @@ export const ContractOperationSchema = z.object({
   cookies: SchemaNodeSchema.optional(),
   body: ContractBodySchema.optional(),
   responses: z.record(z.string(), ContractResponseSchema),
+  /** The security requirements that apply (alternatives, OR), defaults included. */
   security: z.array(SecurityRequirementSchema).optional(),
+  /** `@AllowAnonymous()`: requests without credentials are let in too. */
+  allowAnonymous: z.boolean().optional(),
 });
 
 /** The contract document: version, info, the flat operations list, and shared schemas. */
@@ -284,6 +288,24 @@ export interface ContractOptions {
    * option of `swagger()`.
    */
   schemas?: ZodType[] | undefined;
+  /**
+   * The security of every route without its own `@Security` or `@Public()`, as
+   * the `Covenix` instance's `defaultSecurity`. Each operation's `security` then
+   * lists what applies to it, defaults included.
+   */
+  defaultSecurity?: DefaultSecurity | undefined;
+}
+
+/** An operation's security fields: what applies to the route, and whether anonymous may call it. */
+function contractSecurity(
+  route: RouteMetadata,
+  defaults: DefaultSecurity | undefined,
+): Pick<ContractOperation, 'security' | 'allowAnonymous'> {
+  const { requirements, anonymous } = effectiveSecurity(route, defaults);
+  return {
+    ...(requirements.length > 0 ? { security: requirements } : {}),
+    ...(anonymous ? { allowAnonymous: true } : {}),
+  };
 }
 
 /**
@@ -330,7 +352,7 @@ export function generateContractDocument(
               },
             }
           : {}),
-        ...(route.security && route.security.length > 0 ? { security: route.security } : {}),
+        ...contractSecurity(route, options.defaultSecurity),
       };
       operations.push(operation);
     }
