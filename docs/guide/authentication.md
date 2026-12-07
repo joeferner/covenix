@@ -91,6 +91,14 @@ security: {
 The handler is called even when the credential is missing, so it decides what
 that means: usually `return null` for a `401`.
 
+Every builder takes a `description` option, emitted as the scheme's
+`description` in `components.securitySchemes`:
+
+```typescript
+bearerAuth: bearer(handler, { bearerFormat: 'JWT', description: 'Session token from `POST /auth/login`.' }),
+apiKey: apiKey({ in: 'header', name: 'X-API-Key' }, handler, { description: 'Key from the dashboard.' }),
+```
+
 For anything the builders don't cover, pass a raw `{ scheme, handler, challenge? }`
 — `scheme` is any OpenAPI [Security Scheme Object](https://spec.openapis.org/oas/v3.1.0#security-scheme-object),
 `challenge` its optional [`WWW-Authenticate`](#www-authenticate) challenge.

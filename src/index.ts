@@ -67,6 +67,7 @@ export type {
   ChallengeOptions,
   CredentialHandler,
   HttpChallengeOptions,
+  SchemeOptions,
   SecurityConfig,
   SecurityHandler,
   SecurityScheme,
