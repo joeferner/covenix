@@ -48,11 +48,26 @@ a new version's controller alongside the old one:
 
 ```typescript
 api.group('/v1', (v1) => v1.register(new UsersController(svc)));
-api.group('/v2', (v2) => v2.register(new UsersControllerV2(svc)));
+api.group('/v2', (v2) => v2.register(new UsersControllerV2(svc)), { operationIdPrefix: 'v2' });
 ```
 
 Each produces its own entry in the spec (`/v1/users`, `/v2/users`), so clients
 generated from the document see both versions.
+
+Operation ids must be unique, and they default to the handler's method name, so
+two mounts of the same controller (or of controllers with the same method names)
+would clash. covenix refuses that at `register()` with an error naming both
+handlers. Give the extra mount an `operationIdPrefix`: it goes in front of every
+operationId of that mount, joined with `_` (`list` → `v2_list`), and the
+generated client's methods are named after it. It is accepted by `group()` and
+`register()`, nests (`v2_admin_list`), and works for static generation too:
+
+```typescript
+generateSwagger([
+  { controller: UsersController, prefix: '/v1' },
+  { controller: UsersController, prefix: '/v2', operationIdPrefix: 'v2' },
+]);
+```
 
 ::: tip Unversioned infra routes
 Mount operational endpoints that shouldn't be versioned (a `/swagger.json`, a

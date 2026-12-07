@@ -30,6 +30,7 @@ import type { SecurityConfig } from './security.js';
 import type { OpenAPIV3_1 } from 'openapi-types';
 import {
   generateOpenApiDocument,
+  type ControllerSource,
   type OpenApiDocument,
   type OpenApiInfo,
   type SpecVersion,
@@ -40,6 +41,7 @@ import {
   type CovenixContract,
 } from './contract.js';
 import { wrapQueryArrays } from './query-arrays.js';
+import { assertUniqueOperationIds, joinOperationIdPrefix } from './operation-id.js';
 
 /**
  * Per-request values the handler's injected parameters resolve from. Each source
@@ -98,12 +100,31 @@ export interface RegisterOptions {
    * `paths`. Composes with any enclosing {@link Covenix.group}.
    */
   prefix?: string | undefined;
+  /**
+   * Prefix for this controller's operationIds, joined with `_` (`'v2'` turns
+   * `list` into `v2_list`). Needed when the same controller (or controllers with
+   * the same method names) is mounted more than once, e.g. under `/v1` and `/v2`:
+   * operationIds must be unique. Composes with any enclosing
+   * {@link Covenix.group}'s `operationIdPrefix`.
+   */
+  operationIdPrefix?: string | undefined;
+}
+
+/** Options for {@link Covenix.group} and {@link ControllerGroup.group}. */
+export interface GroupOptions {
+  /**
+   * Prefix for the operationIds of every controller in the group, joined with
+   * `_` (`'v2'` turns `list` into `v2_list`). Nested groups and `register()`
+   * options append theirs (`v2_admin_list`).
+   */
+  operationIdPrefix?: string | undefined;
 }
 
 /** A registered controller plus the registration-time base path it sits under. */
 interface RegisteredController {
   instance: object;
   prefix: string;
+  operationIdPrefix: string | undefined;
 }
 
 /** Joins a base path and a sub-path into one prefix; empty segments drop out. */
@@ -127,8 +148,13 @@ function joinPrefix(base: string, extra?: string): string {
 export class ControllerGroup {
   /** @internal — constructed by {@link Covenix.group}. */
   public constructor(
-    private readonly add: (instance: object, prefix: string) => void,
+    private readonly add: (
+      instance: object,
+      prefix: string,
+      operationIdPrefix: string | undefined,
+    ) => void,
     private readonly basePrefix: string,
+    private readonly operationIdPrefix?: string,
   ) {}
 
   /**
@@ -138,17 +164,32 @@ export class ControllerGroup {
    * @returns This group, for chaining.
    */
   public register(instance: object, options: RegisterOptions = {}): this {
-    this.add(instance, joinPrefix(this.basePrefix, options.prefix));
+    this.add(
+      instance,
+      joinPrefix(this.basePrefix, options.prefix),
+      joinOperationIdPrefix(this.operationIdPrefix, options.operationIdPrefix),
+    );
     return this;
   }
 
   /**
-   * Opens a nested group whose prefix is appended to this group's.
+   * Opens a nested group whose prefix (and `operationIdPrefix`) is appended to
+   * this group's.
    *
    * @returns This group, for chaining.
    */
-  public group(prefix: string, fn: (group: ControllerGroup) => void): this {
-    fn(new ControllerGroup(this.add, joinPrefix(this.basePrefix, prefix)));
+  public group(
+    prefix: string,
+    fn: (group: ControllerGroup) => void,
+    options: GroupOptions = {},
+  ): this {
+    fn(
+      new ControllerGroup(
+        this.add,
+        joinPrefix(this.basePrefix, prefix),
+        joinOperationIdPrefix(this.operationIdPrefix, options.operationIdPrefix),
+      ),
+    );
     return this;
   }
 }
@@ -791,9 +832,31 @@ export class Covenix {
     return this.options.info;
   }
 
-  /** Records a controller under a base path. Shared by `register`/`group`. */
-  private addController(instance: object, prefix: string): void {
-    this.controllers.push({ instance, prefix });
+  /**
+   * Records a controller under a base path. Shared by `register`/`group`. Throws
+   * when it brings a duplicate operationId, so the clash surfaces at startup.
+   */
+  private addController(
+    instance: object,
+    prefix: string,
+    operationIdPrefix: string | undefined,
+  ): void {
+    this.controllers.push({ instance, prefix, operationIdPrefix });
+    try {
+      assertUniqueOperationIds(this.sources());
+    } catch (err) {
+      this.controllers.pop();
+      throw err;
+    }
+  }
+
+  /** The registered controllers as documentation sources. */
+  private sources(): ControllerSource[] {
+    return this.controllers.map(({ instance, prefix, operationIdPrefix }) => ({
+      prototype: Object.getPrototypeOf(instance) as object,
+      basePrefix: prefix,
+      operationIdPrefix,
+    }));
   }
 
   /**
@@ -805,7 +868,7 @@ export class Covenix {
    * @returns This instance, for chaining.
    */
   public register(instance: object, options: RegisterOptions = {}): this {
-    this.addController(instance, joinPrefix('', options.prefix));
+    this.addController(instance, joinPrefix('', options.prefix), options.operationIdPrefix);
     return this;
   }
 
@@ -816,6 +879,8 @@ export class Covenix {
    *
    * @param prefix - Base path for the group (e.g. `'/v1'`).
    * @param fn - Receives the scoped group to register controllers on.
+   * @param options - Group options, e.g. an `operationIdPrefix` for a second
+   *   mount of the same controllers.
    * @returns This instance, for chaining.
    *
    * @example
@@ -826,8 +891,18 @@ export class Covenix {
    * });
    * ```
    */
-  public group(prefix: string, fn: (group: ControllerGroup) => void): this {
-    fn(new ControllerGroup(this.addController.bind(this), joinPrefix('', prefix)));
+  public group(
+    prefix: string,
+    fn: (group: ControllerGroup) => void,
+    options: GroupOptions = {},
+  ): this {
+    fn(
+      new ControllerGroup(
+        this.addController.bind(this),
+        joinPrefix('', prefix),
+        options.operationIdPrefix,
+      ),
+    );
     return this;
   }
 
@@ -844,10 +919,7 @@ export class Covenix {
   public swagger(
     options: { specVersion?: SpecVersion; schemas?: ZodType[] } = {},
   ): OpenApiDocument {
-    const sources = this.controllers.map(({ instance, prefix }) => ({
-      prototype: Object.getPrototypeOf(instance) as object,
-      basePrefix: prefix,
-    }));
+    const sources = this.sources();
     // The scheme definitions for components.securitySchemes come from the
     // instance's security config (each entry's `.scheme`).
     const security = this.options.security;
@@ -874,10 +946,7 @@ export class Covenix {
    * @returns The validated contract document.
    */
   public contract(options: ContractOptions = {}): CovenixContract {
-    const sources = this.controllers.map(({ instance, prefix }) => ({
-      prototype: Object.getPrototypeOf(instance) as object,
-      basePrefix: prefix,
-    }));
+    const sources = this.sources();
     return generateContractDocument(sources, this.options.info, options);
   }
 

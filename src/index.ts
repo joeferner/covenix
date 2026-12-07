@@ -85,7 +85,13 @@ export type {
   SecurityRequirement,
 } from './metadata.js';
 export { Covenix, ControllerGroup } from './covenix.js';
-export type { CovenixInfo, CovenixOptions, MountOptions, RegisterOptions } from './covenix.js';
+export type {
+  CovenixInfo,
+  CovenixOptions,
+  GroupOptions,
+  MountOptions,
+  RegisterOptions,
+} from './covenix.js';
 export { toExpress, serve } from './express.js';
 export type { ToExpressOptions, ServeOptions } from './express.js';
 export type { DocsUi, ServeDocsOptions } from './serve-docs.js';

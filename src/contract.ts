@@ -2,7 +2,13 @@ import { z, type ZodType } from 'zod';
 import { getPrefix, getRoutes, type ResponseMetadata } from './metadata.js';
 import { isMultipart } from './multipart.js';
 import { SchemaConverter } from './contract-convert.js';
-import type { ControllerSource, OpenApiInfo, StaticController } from './swagger.js';
+import {
+  toControllerSources,
+  type ControllerSource,
+  type OpenApiInfo,
+  type StaticController,
+} from './swagger.js';
+import { assertUniqueOperationIds, operationIdFor } from './operation-id.js';
 
 /**
  * The covenix **contract** — a high-fidelity, language-agnostic intermediate
@@ -291,14 +297,15 @@ export function generateContractDocument(
   info: OpenApiInfo,
   options: ContractOptions = {},
 ): CovenixContract {
+  assertUniqueOperationIds(sources);
   const convert = new SchemaConverter();
   const operations: ContractOperation[] = [];
 
-  for (const { prototype: proto, basePrefix } of sources) {
+  for (const { prototype: proto, basePrefix, operationIdPrefix } of sources) {
     const prefix = basePrefix ? `${basePrefix}/${getPrefix(proto)}` : getPrefix(proto);
     for (const route of getRoutes(proto)) {
       const operation: ContractOperation = {
-        operationId: route.operationId ?? route.handlerName,
+        operationId: operationIdFor(route, operationIdPrefix),
         method: route.method,
         path: contractPath(prefix, route.path),
         responses: Object.fromEntries(
@@ -371,10 +378,5 @@ export function generateContract(
   info: OpenApiInfo = { title: 'API', version: '1.0.0' },
   options: ContractOptions = {},
 ): CovenixContract {
-  const sources: ControllerSource[] = controllers.map((c) =>
-    'controller' in c
-      ? { prototype: c.controller.prototype, basePrefix: c.prefix }
-      : { prototype: c.prototype },
-  );
-  return generateContractDocument(sources, info, options);
+  return generateContractDocument(toControllerSources(controllers), info, options);
 }
