@@ -16,6 +16,19 @@ export type SecuritySchemes = Record<string, SecuritySchemeObject>;
  */
 export type SecurityHandler = (req: Request, scopes: string[]) => unknown | Promise<unknown>; // eslint-disable-line @typescript-eslint/no-redundant-type-constituents -- keep `Promise<unknown>` visible to document that async handlers are supported (covenix awaits the result)
 
+/**
+ * The handler of {@link bearer} and {@link apiKey}: a {@link SecurityHandler} that
+ * also receives the credential covenix extracted from the request (the bearer
+ * token without its `Bearer ` prefix, or the API key), or `undefined` when the
+ * request carries none. It is called either way, so it decides what a missing
+ * credential means (usually `return null` → `401`).
+ */
+export type CredentialHandler = (
+  req: Request,
+  scopes: string[],
+  credential: string | undefined,
+) => unknown | Promise<unknown>; // eslint-disable-line @typescript-eslint/no-redundant-type-constituents -- as SecurityHandler: async handlers are supported
+
 /** A named security scheme: its OpenAPI definition plus the runtime handler. */
 export interface SecurityScheme {
   /** The OpenAPI scheme definition, emitted under `components.securitySchemes`. */
@@ -82,29 +95,87 @@ function httpChallenge(
   return { challenge: realm === undefined ? authScheme : `${authScheme} realm=${quote(realm)}` };
 }
 
+/** The token of an `Authorization: Bearer <token>` header (scheme case-insensitive). */
+function bearerToken(req: Request): string | undefined {
+  const match = /^Bearer\s+(.+)$/i.exec(req.headers.authorization ?? '');
+  return match?.[1]?.trim() || undefined;
+}
+
+/** A non-empty string, or `undefined`; the first string of an array. */
+function firstString(value: unknown): string | undefined {
+  const first: unknown = Array.isArray(value) ? value[0] : value;
+  return typeof first === 'string' && first !== '' ? first : undefined;
+}
+
+/**
+ * A cookie's value: from `req.cookies` when a cookie parser populated it,
+ * otherwise parsed from the `Cookie` header (surrounding quotes stripped and
+ * the value URI-decoded, as `cookie-parser` does).
+ */
+function cookieValue(req: Request, name: string): string | undefined {
+  const parsed = req.cookies as Record<string, unknown> | undefined;
+  if (parsed && typeof parsed === 'object') {
+    return firstString(parsed[name]);
+  }
+  for (const pair of (req.headers.cookie ?? '').split(';')) {
+    const eq = pair.indexOf('=');
+    if (eq === -1 || pair.slice(0, eq).trim() !== name) {
+      continue;
+    }
+    let value = pair.slice(eq + 1).trim();
+    if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) {
+      value = value.slice(1, -1);
+    }
+    try {
+      value = decodeURIComponent(value);
+    } catch {
+      // Not valid percent-encoding: keep the raw value.
+    }
+    return value || undefined;
+  }
+  return undefined;
+}
+
+/** Reads an API key from where {@link apiKey} says it is sent. */
+function apiKeyValue(
+  req: Request,
+  location: { in: 'header' | 'query' | 'cookie'; name: string },
+): string | undefined {
+  switch (location.in) {
+    case 'header':
+      return firstString(req.headers[location.name.toLowerCase()]);
+    case 'query':
+      return firstString((req.query as Record<string, unknown>)[location.name]);
+    case 'cookie':
+      return cookieValue(req, location.name);
+  }
+}
+
 /**
  * Builds an HTTP **bearer** security scheme (`Authorization: Bearer <token>`).
  *
  * A `401` from this scheme carries `WWW-Authenticate: Bearer` (RFC 6750 §3), or
  * `Bearer realm="<realm>"` with the `realm` option.
  *
- * @param handler - Resolves the request to a principal, or `null` for `401`.
+ * @param handler - Resolves the request to a principal, or `null` for `401`. Its
+ *   third argument is the token (without the `Bearer ` prefix), or `undefined`
+ *   when the request sends none.
  * @param options - Optional `bearerFormat` hint for the OpenAPI document, and the
  *   `realm` (or a whole `challenge`, or `false` for none) for `WWW-Authenticate`.
  *
  * @example
  * ```ts
- * new Covenix({ info, security: { bearerAuth: bearer((req) => verifyJwt(req), { realm: 'api' }) } });
+ * bearer((_req, _scopes, token) => (token ? verifyJwt(token) : null), { realm: 'api' });
  * ```
  */
-export function bearer(handler: SecurityHandler, options: BearerOptions = {}): SecurityScheme {
+export function bearer(handler: CredentialHandler, options: BearerOptions = {}): SecurityScheme {
   return {
     scheme: {
       type: 'http',
       scheme: 'bearer',
       ...(options.bearerFormat ? { bearerFormat: options.bearerFormat } : {}),
     },
-    handler,
+    handler: (req, scopes) => handler(req, scopes, bearerToken(req)),
     ...httpChallenge('Bearer', options),
   };
 }
@@ -136,23 +207,28 @@ export function basic(handler: SecurityHandler, options: BasicOptions = {}): Sec
  * route that also accepts {@link bearer} or {@link basic}, their challenges are
  * still sent.
  *
+ * The handler's third argument is the key, read from where `location` says (a
+ * header, a query parameter, or a cookie), or `undefined` when the request sends
+ * none. For a cookie, covenix reads `req.cookies` when a cookie parser ran, and
+ * otherwise parses the `Cookie` header itself.
+ *
  * @param location - Where the key is sent (`in`) and under what `name`.
  * @param handler - Resolves the request to a principal, or `null` for `401`.
  * @param options - An optional `WWW-Authenticate` `challenge`.
  *
  * @example
  * ```ts
- * apiKey({ in: 'header', name: 'X-API-Key' }, (req) => lookupKey(req));
+ * apiKey({ in: 'cookie', name: 'session' }, (_req, _scopes, key) => (key ? lookupSession(key) : null));
  * ```
  */
 export function apiKey(
   location: { in: 'header' | 'query' | 'cookie'; name: string },
-  handler: SecurityHandler,
+  handler: CredentialHandler,
   options: ChallengeOptions = {},
 ): SecurityScheme {
   return {
     scheme: { type: 'apiKey', in: location.in, name: location.name },
-    handler,
+    handler: (req, scopes) => handler(req, scopes, apiKeyValue(req, location)),
     ...(options.challenge !== undefined ? { challenge: options.challenge } : {}),
   };
 }

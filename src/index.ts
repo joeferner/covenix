@@ -65,6 +65,7 @@ export type {
   BasicOptions,
   BearerOptions,
   ChallengeOptions,
+  CredentialHandler,
   HttpChallengeOptions,
   SecurityConfig,
   SecurityHandler,
