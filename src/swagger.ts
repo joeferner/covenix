@@ -4,7 +4,12 @@ import { getPrefix, getRoutes, type ExampleMetadata, type RouteMetadata } from '
 import { isMultipart } from './multipart.js';
 import { downConvertToV30 } from './downconvert.js';
 import { collectDiscriminators, type DiscriminatorInfo } from './discriminator.js';
-import type { SecuritySchemes } from './security.js';
+import {
+  defaultRequirements,
+  effectiveSecurity,
+  type DefaultSecurity,
+  type SecuritySchemes,
+} from './security.js';
 import { isJsonSchema, JSON_VALUE_ID } from './contract-convert.js';
 import { assertUniqueOperationIds, operationIdFor } from './operation-id.js';
 
@@ -25,6 +30,12 @@ export interface OpenApiOptions {
    * explicitly to {@link generateSwagger} for instance-free generation.
    */
   securitySchemes?: SecuritySchemes | undefined;
+  /**
+   * The security of every route without its own `@Security` or `@Public()`,
+   * emitted as the document-level `security`. The `Covenix` instance passes its
+   * `defaultSecurity`; pass it explicitly to {@link generateSwagger}.
+   */
+  defaultSecurity?: DefaultSecurity | undefined;
   /** OpenAPI spec version to emit. Defaults to `'3.1'`. */
   specVersion?: SpecVersion | undefined;
   /** `servers` array for the document (base URLs). */
@@ -346,6 +357,8 @@ class DocumentBuilder {
   private readonly discriminators = new Map<string, DiscriminatorInfo>();
   /** The `<id>Input` component names given to named schemas whose input differs. */
   private readonly inputNames = new Map<string, string>();
+  /** The document's `defaultSecurity`, set by {@link DocumentBuilder.build}. */
+  private defaultSecurity: DefaultSecurity | undefined;
 
   public build(
     sources: ControllerSource[],
@@ -353,6 +366,7 @@ class DocumentBuilder {
     options: OpenApiOptions = {},
   ): OpenApiDocument {
     assertUniqueOperationIds(sources);
+    this.defaultSecurity = options.defaultSecurity;
     const paths: OpenAPIV3_1.PathsObject = {};
     for (const { prototype: proto, basePrefix, operationIdPrefix } of sources) {
       // The registration-time base path (e.g. `/v1`) sits in front of the
@@ -394,6 +408,10 @@ class DocumentBuilder {
     }
     if (options.tags) {
       document.tags = options.tags;
+    }
+    const defaults = defaultRequirements(options.defaultSecurity);
+    if (defaults.length > 0) {
+      document.security = defaults.map((req) => ({ [req.scheme]: req.scopes }));
     }
     return document;
   }
@@ -459,8 +477,16 @@ class DocumentBuilder {
       operation.deprecated = true;
     }
     // Stacked @Security = OR → one security requirement object per requirement.
-    if (route.security && route.security.length > 0) {
-      operation.security = route.security.map((req) => ({ [req.scheme]: req.scopes }));
+    // `@Public()` is `security: []`; `@AllowAnonymous()` adds the `{}` alternative.
+    // A route on the defaults alone inherits the document-level `security`.
+    const security = effectiveSecurity(route, this.defaultSecurity);
+    if (security.source === 'public') {
+      operation.security = [];
+    } else if (security.source === 'route' || security.anonymous) {
+      operation.security = [
+        ...security.requirements.map((req) => ({ [req.scheme]: req.scopes })),
+        ...(security.anonymous ? [{}] : []),
+      ];
     }
     if (parameters.length > 0) {
       operation.parameters = parameters;

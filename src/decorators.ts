@@ -18,9 +18,11 @@ import {
   setHeadersSchema,
   setHttpMethod,
   setMultipartOptions,
+  setAllowAnonymous,
   setOperationId,
   setParamsSchema,
   setPrefix,
+  setPublic,
   setQuerySchema,
   setSummary,
   setTags,
@@ -356,6 +358,64 @@ export function Security(scheme: string, scopes: string[] = []): ClassDecorator 
       addSecurity((target as { prototype: object }).prototype, undefined, { scheme, scopes });
     } else {
       addSecurity(target, String(propertyKey), { scheme, scopes });
+    }
+  };
+}
+
+/**
+ * Marks a route as needing no authentication. Usable on a method or on the
+ * controller class (every route that doesn't declare its own `@Security`). With
+ * `defaultSecurity` set on the `Covenix` instance, this is how a route opts out;
+ * the OpenAPI operation gets `security: []`.
+ *
+ * Combining it with `@Security` or `@AllowAnonymous` on the same method (or the
+ * same class) throws.
+ *
+ * @example
+ * ```ts
+ * new Covenix({ info, security: { session }, defaultSecurity: ['session'] });
+ *
+ * @Get('health')
+ * @Public()
+ * health() {}
+ * ```
+ */
+export function Public(): ClassDecorator & MethodDecorator {
+  return (target: object, propertyKey?: string | symbol): void => {
+    if (propertyKey === undefined) {
+      setPublic((target as { prototype: object }).prototype, undefined);
+    } else {
+      setPublic(target, String(propertyKey));
+    }
+  };
+}
+
+/**
+ * Makes authentication optional: the route's security requirements (its own
+ * `@Security`, its class's, or the instance's `defaultSecurity`) still run, and
+ * a principal they return is injected with `@Principal()`; when every scheme
+ * returns `null`/`undefined`, the request goes through anonymously and
+ * `@Principal()` is `undefined`. A scheme that **throws** still rejects the
+ * request, so a handler can `return null` for a missing credential and `throw`
+ * for an invalid one. The OpenAPI operation lists `{}` as an alternative.
+ *
+ * Usable on a method or on the controller class. Combining it with `@Public` on
+ * the same method (or class) throws; on a route with no requirements at all,
+ * mounting the routes throws.
+ *
+ * @example
+ * ```ts
+ * @Get('status')
+ * @AllowAnonymous()
+ * status(@Principal() user: User | undefined) {}
+ * ```
+ */
+export function AllowAnonymous(): ClassDecorator & MethodDecorator {
+  return (target: object, propertyKey?: string | symbol): void => {
+    if (propertyKey === undefined) {
+      setAllowAnonymous((target as { prototype: object }).prototype, undefined);
+    } else {
+      setAllowAnonymous(target, String(propertyKey));
     }
   };
 }
