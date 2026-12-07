@@ -238,6 +238,29 @@ describe('contract — @ReadOnly and @Paginate', () => {
   });
 });
 
+describe('generateReactQueryClient — named @Query schemas (#94)', () => {
+  @Route('values')
+  @Tags('Values')
+  class ValuesController {
+    @Get('set')
+    @Query(z.object({ key: z.string(), cursor: z.string().optional() }).meta({ id: 'KeyRef' }))
+    @Returns(200, z.object({ members: z.array(z.string()), cursor: z.string() }))
+    @Paginate({ param: 'cursor', next: 'cursor', end: '0' })
+    public getSet(): unknown {
+      return null;
+    }
+  }
+  const named = generateReactQueryClient(generateContract([ValuesController]));
+
+  it('requires args (and the page args query) for a named query with a required field', () => {
+    expect(named).toContain(
+      'export function useValuesGetSet<TData = ValuesGetSetData>(args: ValuesGetSetArgs,',
+    );
+    expect(named).toContain('  args: ValuesGetSetPageArgs,\n');
+    expect(named).toContain('  query: Omit<NonNullable<ValuesGetSetArgs["query"]>, "cursor">;');
+  });
+});
+
 describe('generateReactQueryClient — output', () => {
   it('imports the base client and @tanstack/react-query, never covenix', () => {
     expect(hooks).toContain(`import type { Client, ClientError } from "./api.gen.js";`);

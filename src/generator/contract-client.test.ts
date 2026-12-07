@@ -876,3 +876,51 @@ export async function use(): Promise<void> {
     },
   );
 });
+
+describe('generated clients — named @Query schemas (#94)', () => {
+  @Route('items')
+  @Tags('Items')
+  class ItemsController {
+    @Get('unnamed')
+    @Query(z.object({ id: z.string() }))
+    @Returns(200, z.object({}))
+    public unnamed(): unknown {
+      return null;
+    }
+
+    @Get('named')
+    @Query(z.object({ id: z.string() }).meta({ id: 'ItemQuery' }))
+    @Returns(200, z.object({}))
+    public named(): unknown {
+      return null;
+    }
+
+    @Get('optional')
+    @Query(z.object({ id: z.string().optional() }).meta({ id: 'OptionalQuery' }))
+    @Returns(200, z.object({}))
+    public optional(): unknown {
+      return null;
+    }
+
+    @Get('defaulted')
+    @Query(z.object({ page: z.number().default(1) }).meta({ id: 'DefaultedQuery' }))
+    @Returns(200, z.object({}))
+    public defaulted(): unknown {
+      return null;
+    }
+  }
+
+  const source = generateTypeScriptClient(generateContract([ItemsController]));
+  const signature = (name: string): string =>
+    source.split('\n').find((line) => line.trim().startsWith(`${name}: { (args`)) ?? '';
+
+  it('makes args and query required when a named query schema has a required field', () => {
+    expect(signature('unnamed')).toContain('(args: { query: { id: string };');
+    expect(signature('named')).toContain('(args: { query: ItemQuery;');
+  });
+
+  it('keeps a named query optional when every field is optional or defaulted', () => {
+    expect(signature('optional')).toContain('(args?: { query?: OptionalQuery | undefined;');
+    expect(signature('defaulted')).toContain('(args?: { query?: DefaultedQueryInput | undefined;');
+  });
+});
