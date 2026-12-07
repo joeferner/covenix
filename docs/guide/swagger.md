@@ -274,6 +274,31 @@ pruning of unreferenced schemas varies by tool. This documents the type's
 tool.
 :::
 
+## Requests and responses
+
+A request is documented by what its schemas **accept**, a response by what they
+**produce**. The two differ for a field with `.default()`: the caller may leave
+it out, but the handler always sees it. So a defaulted `@Query` field is a
+parameter with `required: false`, and a defaulted body field is left out of the
+body's `required`.
+
+A named schema used in both a request and a response gets a second component,
+`<id>Input`, when its accepted shape differs from its produced one (or a named
+schema inside it differs), the same split the [generated client](/guide/typed-client)
+makes. A named schema without defaults keeps a single component:
+
+```typescript
+const KeyRef = z
+  .object({ key: z.string(), encoding: z.enum(['utf8', 'base64']).default('utf8') })
+  .meta({ id: 'KeyRef' });
+// → KeyRef       required: [key, encoding]   (responses)
+// → KeyRefInput  required: [key]             (request bodies)
+```
+
+Request schemas without a name also omit `additionalProperties: false`: covenix
+strips unknown keys from a request rather than rejecting them
+(`z.strictObject()` still says `false`).
+
 ## Discriminated unions
 
 A `z.discriminatedUnion` is emitted as `oneOf`, and covenix also adds an OpenAPI

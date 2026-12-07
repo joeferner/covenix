@@ -92,10 +92,16 @@ export type OpenApiDocument = OpenAPIV3_1.Document;
  * assembly step rewrites those references for OpenAPI components.
  *
  * @param schema - The Zod schema to convert.
+ * @param options - `io: 'input'` converts what the schema accepts (a `.default()`
+ *   field is optional) rather than what it produces (`'output'`, the default).
  * @returns The schema as JSON Schema (draft 2020-12).
  */
-export function toJsonSchema(schema: ZodType): JsonSchema {
+export function toJsonSchema(
+  schema: ZodType,
+  options: { io?: 'input' | 'output' } = {},
+): JsonSchema {
   const json = z.toJSONSchema(schema, {
+    io: options.io ?? 'output',
     // `z.date()` (and other types JSON Schema can't represent) would otherwise
     // throw; emit them as `any` and then give dates the conventional OpenAPI
     // representation. A JS `Date` travels as an ISO string over JSON.
@@ -239,6 +245,47 @@ export type OpenApiInfo = OpenAPIV3_1.InfoObject;
 /** A mutable JSON object, used while rewriting converted schemas. */
 type JsonObject = Record<string, unknown>;
 
+/** Which side of the exchange a schema describes: what it accepts or produces. */
+type Io = 'input' | 'output';
+
+/** A converted root without its `$schema` and `$defs`. */
+function rootBody(json: JsonObject): JsonObject {
+  const { $schema: _schema, $defs: _defs, ...body } = json;
+  return body;
+}
+
+/** A copy of a schema without `additionalProperties: false` (anywhere in it). */
+function withoutClosedObjects(node: unknown): unknown {
+  if (Array.isArray(node)) {
+    return node.map(withoutClosedObjects);
+  }
+  if (node !== null && typeof node === 'object') {
+    return Object.fromEntries(
+      Object.entries(node)
+        .filter(([key, value]) => !(key === 'additionalProperties' && value === false))
+        .map(([key, value]) => [key, withoutClosedObjects(value)]),
+    );
+  }
+  return node;
+}
+
+/**
+ * Whether the input and output conversion of a schema have the same shape.
+ * Zod omits `additionalProperties: false` on the input side; that alone is no
+ * difference.
+ */
+function sameShape(input: unknown, output: unknown): boolean {
+  return (
+    JSON.stringify(withoutClosedObjects(input)) === JSON.stringify(withoutClosedObjects(output))
+  );
+}
+
+/** Whether a schema refers to any of the given `$defs` entries. */
+function refersToAny(node: unknown, ids: Set<string>): boolean {
+  const text = JSON.stringify(node);
+  return [...ids].some((id) => text.includes(JSON.stringify(`#/$defs/${id}`)));
+}
+
 /** Rewrites Zod's `#/$defs/X` references to OpenAPI's `#/components/schemas/X`. */
 function rewriteRefs(node: unknown): void {
   if (Array.isArray(node)) {
@@ -297,6 +344,8 @@ class DocumentBuilder {
   private readonly schemas: Record<string, OpenAPIV3_1.SchemaObject> = {};
   /** Named discriminated unions found while converting, keyed by component id. */
   private readonly discriminators = new Map<string, DiscriminatorInfo>();
+  /** The `<id>Input` component names given to named schemas whose input differs. */
+  private readonly inputNames = new Map<string, string>();
 
   public build(
     sources: ControllerSource[],
@@ -423,7 +472,7 @@ class DocumentBuilder {
       const mediaType = isMultipart(route.body) ? 'multipart/form-data' : 'application/json';
       operation.requestBody = {
         required: true,
-        content: { [mediaType]: this.media(route.body, example) },
+        content: { [mediaType]: this.media(route.body, example, 'input') },
       };
     }
     return operation;
@@ -437,8 +486,12 @@ class DocumentBuilder {
   }
 
   /** Builds a media type object: the converted schema plus an optional example. */
-  private media(schema: ZodType, example?: ExampleMetadata): OpenAPIV3_1.MediaTypeObject {
-    const media: OpenAPIV3_1.MediaTypeObject = { schema: this.schema(schema) };
+  private media(
+    schema: ZodType,
+    example?: ExampleMetadata,
+    io: Io = 'output',
+  ): OpenAPIV3_1.MediaTypeObject {
+    const media: OpenAPIV3_1.MediaTypeObject = { schema: this.schema(schema, io) };
     if (example) {
       media.example = example.value;
     }
@@ -446,16 +499,97 @@ class DocumentBuilder {
   }
 
   /**
+   * Converts a schema for one side of the exchange: responses use what it
+   * produces (`'output'`), requests what it accepts (`'input'`, where a
+   * `.default()` field is optional).
+   *
+   * On the input side, a named schema whose accepted shape differs from its
+   * produced one (directly, or through a named child that differs) is emitted
+   * as a separate `<id>Input` component, the same split the generated client
+   * makes. A named schema that does not differ shares its output component; the
+   * `additionalProperties: false` that Zod omits on the input side doesn't count
+   * as a difference. An unnamed root keeps Zod's input form.
+   *
+   * @returns The converted root (with its `$defs`, not yet hoisted) and the
+   *   component id to register it under, if it is named.
+   */
+  private convert(schema: ZodType, io: Io): { json: JsonObject; id?: string } {
+    const named = schema.meta()?.id ?? (isJsonSchema(schema) ? JSON_VALUE_ID : undefined);
+    const rootId = typeof named === 'string' ? named : undefined;
+    const output = toJsonSchema(schema) as unknown as JsonObject;
+    if (io === 'output') {
+      return { json: output, ...(rootId !== undefined ? { id: rootId } : {}) };
+    }
+    const input = toJsonSchema(schema, { io: 'input' }) as unknown as JsonObject;
+    const inDefs = (input['$defs'] ?? {}) as Record<string, JsonObject>;
+    const outDefs = (output['$defs'] ?? {}) as Record<string, JsonObject>;
+
+    // Named schemas whose input differs: directly, then through a child that does.
+    const differing = new Set(
+      Object.keys(inDefs).filter((id) => !sameShape(inDefs[id], outDefs[id])),
+    );
+    for (let changed = true; changed; ) {
+      changed = false;
+      for (const id of Object.keys(inDefs)) {
+        if (!differing.has(id) && refersToAny(inDefs[id], differing)) {
+          differing.add(id);
+          changed = true;
+        }
+      }
+    }
+    const rootDiffers =
+      !sameShape(rootBody(input), rootBody(output)) || refersToAny(rootBody(input), differing);
+
+    const defs: Record<string, JsonObject> = {};
+    for (const id of Object.keys(inDefs)) {
+      if (differing.has(id)) {
+        defs[this.inputName(id)] = inDefs[id] as JsonObject;
+      } else {
+        defs[id] = outDefs[id] ?? (inDefs[id] as JsonObject);
+      }
+    }
+    const json: JsonObject = {
+      ...(rootId !== undefined && !rootDiffers ? rootBody(output) : rootBody(input)),
+    };
+    if (Object.keys(defs).length > 0) {
+      json['$defs'] = defs;
+    }
+    for (const id of differing) {
+      replaceRefs(json, `#/$defs/${id}`, `#/$defs/${this.inputName(id)}`);
+    }
+    if (rootId === undefined) {
+      return { json };
+    }
+    return { json, id: rootDiffers ? this.inputName(rootId) : rootId };
+  }
+
+  /**
+   * The component name of a named schema's input variant: `<id>Input`, or with a
+   * numeric suffix when another schema already has that name. Stable per id.
+   */
+  private inputName(id: string): string {
+    let name = this.inputNames.get(id);
+    if (name === undefined) {
+      const taken = new Set([...Object.keys(this.schemas), ...this.inputNames.values()]);
+      name = `${id}Input`;
+      for (let n = 2; taken.has(name); n++) {
+        name = `${id}Input${n}`;
+      }
+      this.inputNames.set(id, name);
+    }
+    return name;
+  }
+
+  /**
    * Converts a schema, hoisting nested named schemas into components. A schema
    * that is itself named becomes a component and is returned as a `$ref`.
    */
-  private schema(schema: ZodType): OpenAPIV3_1.SchemaObject {
-    const json = toJsonSchema(schema) as unknown as JsonObject;
+  private schema(schema: ZodType, io: Io = 'output'): OpenAPIV3_1.SchemaObject {
+    const { json, id } = this.convert(schema, io);
     this.hoist(json);
     // Record any named discriminated unions reachable from here (incl. nested),
     // so `discriminator` can be attached once every component is registered.
     collectDiscriminators(schema, this.discriminators);
-    const id = schema.meta()?.id ?? (isJsonSchema(schema) ? JSON_VALUE_ID : undefined);
     if (typeof id === 'string') {
       this.schemas[id] = asSchemaObject(json);
       return { $ref: `#/components/schemas/${id}` } as OpenAPIV3_1.SchemaObject;
@@ -471,16 +605,39 @@ class DocumentBuilder {
    */
   private applyDiscriminators(): void {
     for (const [id, info] of this.discriminators) {
-      const target = this.schemas[id] as Record<string, unknown> | undefined;
-      if (!target || !Array.isArray(target['oneOf'])) {
-        continue;
+      this.applyDiscriminator(id, info.propertyName, info.mapping);
+      // The input variant maps to the variants' own input components, if any.
+      const inputId = this.inputNames.get(id);
+      if (inputId !== undefined) {
+        const mapping = info.mapping
+          ? Object.fromEntries(
+              Object.entries(info.mapping).map(([value, ref]) => {
+                const variant = ref.slice('#/components/schemas/'.length);
+                const variantInput = this.inputNames.get(variant);
+                return [value, variantInput ? `#/components/schemas/${variantInput}` : ref];
+              }),
+            )
+          : undefined;
+        this.applyDiscriminator(inputId, info.propertyName, mapping);
       }
-      const discriminator: Record<string, unknown> = { propertyName: info.propertyName };
-      if (info.mapping) {
-        discriminator['mapping'] = info.mapping;
-      }
-      target['discriminator'] = discriminator;
     }
+  }
+
+  /** Attaches a `discriminator` to a registered `oneOf` component. */
+  private applyDiscriminator(
+    id: string,
+    propertyName: string,
+    mapping: Record<string, string> | undefined,
+  ): void {
+    const target = this.schemas[id] as Record<string, unknown> | undefined;
+    if (!target || !Array.isArray(target['oneOf'])) {
+      return;
+    }
+    const discriminator: Record<string, unknown> = { propertyName };
+    if (mapping) {
+      discriminator['mapping'] = mapping;
+    }
+    target['discriminator'] = discriminator;
   }
 
   /**
@@ -509,7 +666,8 @@ class DocumentBuilder {
     schema: ZodType,
     location: 'path' | 'query' | 'header' | 'cookie',
   ): OpenAPIV3_1.ParameterObject[] {
-    const json = toJsonSchema(schema) as unknown as JsonObject;
+    // Parameters are request input: a `.default()` field is not required.
+    const { json } = this.convert(schema, 'input');
     this.hoist(json);
     const properties = (json['properties'] ?? {}) as Record<string, JsonSchema>;
     const required = new Set((json['required'] as string[] | undefined) ?? []);
