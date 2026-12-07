@@ -302,7 +302,7 @@ else
     echo "    ✗ client: output differs from __snapshots__/api.gen.ts (run UPDATE_SNAPSHOTS=1 bash verify.sh)"
     fail=1
   fi
-  if node "$ROOT/node_modules/typescript/bin/tsc" --noEmit --ignoreConfig --strict \
+  if node "$ROOT/node_modules/typescript/bin/tsc" --noEmit --ignoreConfig --strict --exactOptionalPropertyTypes --erasableSyntaxOnly \
     --target es2022 --module nodenext --moduleResolution nodenext --lib es2022,dom \
     "$GEN_CLIENT" 2>"$TMP/client-tsc.log"; then
     echo "    ✓ client: type-checks standalone under strict mode"
@@ -337,7 +337,7 @@ else
     echo "    ✗ validating client: output differs (run UPDATE_SNAPSHOTS=1 bash verify.sh)"
     fail=1
   fi
-  if node "$ROOT/node_modules/typescript/bin/tsc" --noEmit --ignoreConfig --strict \
+  if node "$ROOT/node_modules/typescript/bin/tsc" --noEmit --ignoreConfig --strict --exactOptionalPropertyTypes --erasableSyntaxOnly \
     --target es2022 --module nodenext --moduleResolution nodenext --lib es2022,dom \
     "$VGEN_CLIENT" 2>"$TMP/vclient-tsc.log"; then
     echo "    ✓ validating client: type-checks standalone (with its zod import)"

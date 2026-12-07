@@ -199,11 +199,25 @@ function literalType(value: string | number | boolean | null): string {
   return value === null ? 'null' : JSON.stringify(value);
 }
 
-/** Renders an object node as a TypeScript object type (`{ a: T; b?: U }`). */
+/** `?` for a property that may be omitted on the given side. */
+function optionalMark(prop: PropertyNode, io: Io): string {
+  return isOptionalProp(prop, io) ? '?' : '';
+}
+
+/**
+ * ` | undefined` for a property that may be omitted: zod's types (and so the
+ * validating client's schemas) allow an explicit `undefined` there, which
+ * `exactOptionalPropertyTypes` only accepts when the type says so.
+ */
+function optionalUndefined(prop: PropertyNode, io: Io): string {
+  return isOptionalProp(prop, io) ? ' | undefined' : '';
+}
+
+/** Renders an object node as a TypeScript object type (`{ a: T; b?: U | undefined }`). */
 function objectType(node: Extract<SchemaNode, { kind: 'object' }>, io: Io): string {
   const members = Object.entries(node.properties).map(
     ([name, prop]) =>
-      `${propKey(name)}${isOptionalProp(prop, io) ? '?' : ''}: ${tsType(prop.schema, io)}`,
+      `${propKey(name)}${optionalMark(prop, io)}: ${tsType(prop.schema, io)}${optionalUndefined(prop, io)}`,
   );
   if (node.additionalProperties) {
     members.push(`[key: string]: ${tsType(node.additionalProperties, io)}`);
@@ -262,8 +276,7 @@ function emitInterface(
 ): string {
   const members = Object.entries(node.properties).map(([key, prop]) => {
     const doc = jsdoc('  ', { summary: prop.description });
-    const optional = isOptionalProp(prop, io) ? '?' : '';
-    return `${doc}  ${propKey(key)}${optional}: ${tsType(prop.schema, io)};`;
+    return `${doc}  ${propKey(key)}${optionalMark(prop, io)}: ${tsType(prop.schema, io)}${optionalUndefined(prop, io)};`;
   });
   if (node.additionalProperties) {
     members.push(`  [key: string]: ${tsType(node.additionalProperties, io)};`);
@@ -424,14 +437,16 @@ function argsType(op: ContractOperation): { type: string; optional: boolean } {
   }
   if (op.query) {
     const queryRequired = op.query.kind === 'object' && hasRequiredProp(op.query);
-    members.push(`query${queryRequired ? '' : '?'}: ${tsType(op.query, 'input')}`);
+    members.push(
+      `query${queryRequired ? '' : '?'}: ${tsType(op.query, 'input')}${queryRequired ? '' : ' | undefined'}`,
+    );
     required ||= queryRequired;
   }
   if (op.body) {
     members.push(`body: ${tsType(op.body.schema, 'input')}`);
     required = true;
   }
-  members.push('headers?: Record<string, string>');
+  members.push('headers?: Record<string, string> | undefined');
   return { type: `{ ${members.join('; ')} }`, optional: !required };
 }
 

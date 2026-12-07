@@ -6,19 +6,21 @@ export interface ClientOptions {
   /** Base URL the operation paths are appended to. */
   baseUrl: string;
   /** Static or lazily-resolved default headers (e.g. auth). */
-  headers?: Record<string, string | (() => string | Promise<string>)>;
+  headers?: Record<string, string | (() => string | Promise<string>)> | undefined;
   /** Custom fetch implementation (defaults to the global fetch). */
-  fetch?: typeof fetch;
+  fetch?: typeof fetch | undefined;
 }
 
 /** Thrown by the default call form on a non-2xx response; carries the parsed body. */
 export class CovenixClientError extends Error {
-  constructor(
-    public readonly status: number,
-    public readonly body: unknown,
-    public readonly headers: Headers,
-  ) {
+  readonly status: number;
+  readonly body: unknown;
+  readonly headers: Headers;
+  constructor(status: number, body: unknown, headers: Headers) {
     super('covenix client: request failed with status ' + status);
+    this.status = status;
+    this.body = body;
+    this.headers = headers;
     this.name = 'CovenixClientError';
   }
 }
@@ -26,16 +28,16 @@ export class CovenixClientError extends Error {
 interface OperationSpec {
   method: string;
   path: string;
-  mediaType?: string;
-  stream?: boolean;
-  binary?: boolean;
+  mediaType?: string | undefined;
+  stream?: boolean | undefined;
+  binary?: boolean | undefined;
 }
 
 interface RequestArgs {
-  params?: Record<string, string | number | boolean>;
-  query?: Record<string, unknown>;
+  params?: Record<string, string | number | boolean> | undefined;
+  query?: Record<string, unknown> | undefined;
   body?: unknown;
-  headers?: Record<string, string>;
+  headers?: Record<string, string> | undefined;
 }
 
 interface RawResponse {
@@ -119,7 +121,7 @@ async function fetchRaw(
   const url = buildUrl(options.baseUrl, spec.path, args?.params, args?.query);
   const headers = await resolveHeaders(options.headers);
   Object.assign(headers, args?.headers);
-  let body: BodyInit | undefined;
+  let body: BodyInit | null = null;
   if (args?.body !== undefined) {
     if (spec.mediaType === 'multipart/form-data') {
       body = toFormData(args.body); // the runtime sets the multipart boundary
