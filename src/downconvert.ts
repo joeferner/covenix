@@ -92,7 +92,19 @@ function convertSchema(node: unknown): void {
     if (types.length !== node['type'].length) {
       node['nullable'] = true;
     }
-    node['type'] = types.length === 1 ? types[0] : types;
+    if (types.length === 1) {
+      node['type'] = types[0];
+    } else {
+      // Several types (Zod 4.6+ emits `z.union([z.string(), z.number()])` this
+      // way): 3.0 `type` must be a single string, so spell it as an `anyOf`.
+      delete node['type'];
+      const branches = types.map((type: unknown) => ({ type }));
+      if (Array.isArray(node['anyOf'])) {
+        node['allOf'] = [...((node['allOf'] as unknown[] | undefined) ?? []), { anyOf: branches }];
+      } else {
+        node['anyOf'] = branches;
+      }
+    }
   }
 
   if (typeof node['exclusiveMinimum'] === 'number') {
