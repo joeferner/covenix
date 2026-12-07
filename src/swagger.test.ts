@@ -769,6 +769,229 @@ describe('api.swagger()', () => {
   });
 });
 
+describe('request side: .default() fields are optional', () => {
+  /** Swagger of one controller class (static generation). */
+  function docOf(controller: { prototype: object }): ReturnType<typeof generateSwagger> {
+    return generateSwagger([controller]);
+  }
+
+  it('documents a defaulted query parameter as not required', async () => {
+    @Route('items')
+    class Items {
+      @Get('{id}')
+      @Params(z.object({ id: z.string().default('x') }))
+      @Query(z.object({ offset: z.coerce.number().int().default(0), q: z.string() }))
+      @Returns(200, z.object({ ok: z.boolean() }))
+      public list(): unknown {
+        return null;
+      }
+    }
+    const doc = docOf(Items);
+    const params = doc.paths?.['/items/{id}']?.get?.parameters ?? [];
+
+    expect(params.map((p) => ('name' in p ? [p.name, p.required] : []))).toEqual([
+      ['id', true], // path parameters are always required
+      ['offset', false],
+      ['q', true],
+    ]);
+    await expect(SwaggerParser.validate(structuredClone(doc))).resolves.toBeDefined();
+  });
+
+  it('documents an inline request body in input form', () => {
+    @Route('items')
+    class Items {
+      @Post()
+      @Body(z.object({ name: z.string(), tags: z.array(z.string()).default([]) }))
+      @Returns(200, z.object({ name: z.string(), tags: z.array(z.string()) }))
+      public create(): unknown {
+        return null;
+      }
+    }
+    const post = docOf(Items).paths?.['/items']?.post;
+
+    expect(post?.requestBody).toMatchObject({
+      content: { 'application/json': { schema: { required: ['name'] } } },
+    });
+    // Unknown keys are stripped, not rejected: no `additionalProperties: false`.
+    expect(JSON.stringify(post?.requestBody)).not.toContain('additionalProperties');
+    // The response still describes what the handler produces.
+    expect(post?.responses?.['200']).toMatchObject({
+      content: {
+        'application/json': {
+          schema: { required: ['name', 'tags'], additionalProperties: false },
+        },
+      },
+    });
+  });
+
+  it('splits a named schema whose input differs into an <id>Input component', async () => {
+    const KeyRef = z
+      .object({ key: z.string(), encoding: z.enum(['utf8', 'base64']).default('utf8') })
+      .meta({ id: 'KeyRef' });
+    const Tag = z.object({ tag: z.string() }).meta({ id: 'Tag' });
+
+    @Route('keys')
+    class Keys {
+      @Post()
+      @Body(z.object({ ref: KeyRef, tag: Tag }))
+      @Returns(200, z.object({ ref: KeyRef, tag: Tag }))
+      public save(): unknown {
+        return null;
+      }
+
+      @Post('direct')
+      @Body(KeyRef)
+      @Returns(200, KeyRef)
+      public direct(): unknown {
+        return null;
+      }
+    }
+    const doc = docOf(Keys);
+
+    expect(doc.components?.schemas).toEqual({
+      KeyRef: {
+        type: 'object',
+        properties: {
+          key: { type: 'string' },
+          encoding: { default: 'utf8', type: 'string', enum: ['utf8', 'base64'] },
+        },
+        required: ['key', 'encoding'],
+        additionalProperties: false,
+      },
+      KeyRefInput: {
+        type: 'object',
+        properties: {
+          key: { type: 'string' },
+          encoding: { default: 'utf8', type: 'string', enum: ['utf8', 'base64'] },
+        },
+        required: ['key'],
+      },
+      // No defaults: one component, shared by requests and responses.
+      Tag: {
+        type: 'object',
+        properties: { tag: { type: 'string' } },
+        required: ['tag'],
+        additionalProperties: false,
+      },
+    });
+    expect(doc.paths?.['/keys']?.post?.requestBody).toMatchObject({
+      content: {
+        'application/json': {
+          schema: {
+            properties: {
+              ref: { $ref: '#/components/schemas/KeyRefInput' },
+              tag: { $ref: '#/components/schemas/Tag' },
+            },
+          },
+        },
+      },
+    });
+    expect(doc.paths?.['/keys/direct']?.post?.requestBody).toMatchObject({
+      content: { 'application/json': { schema: { $ref: '#/components/schemas/KeyRefInput' } } },
+    });
+    expect(doc.paths?.['/keys/direct']?.post?.responses?.['200']).toMatchObject({
+      content: { 'application/json': { schema: { $ref: '#/components/schemas/KeyRef' } } },
+    });
+    await expect(SwaggerParser.validate(structuredClone(doc))).resolves.toBeDefined();
+    await expect(
+      SwaggerParser.validate(generateSwagger([Keys], undefined, { specVersion: '3.0' })),
+    ).resolves.toBeDefined();
+  });
+
+  it('gives a named parent of a differing child an input variant that refers to the child’s', () => {
+    const Child = z.object({ n: z.number().default(1) }).meta({ id: 'Child' });
+    const Parent = z.object({ child: Child }).meta({ id: 'Parent' });
+
+    @Route('p')
+    class P {
+      @Post()
+      @Body(Parent)
+      @Returns(200, Parent)
+      public save(): unknown {
+        return null;
+      }
+    }
+    const schemas = docOf(P).components?.schemas ?? {};
+
+    expect(Object.keys(schemas).sort()).toEqual(['Child', 'ChildInput', 'Parent', 'ParentInput']);
+    expect(schemas['ParentInput']).toMatchObject({
+      properties: { child: { $ref: '#/components/schemas/ChildInput' } },
+    });
+    expect(schemas['Parent']).toMatchObject({
+      properties: { child: { $ref: '#/components/schemas/Child' } },
+    });
+  });
+
+  it('suffixes the input name when <id>Input is already taken', () => {
+    const KeyRef = z.object({ n: z.number().default(1) }).meta({ id: 'KeyRef' });
+    const Taken = z.object({ other: z.string() }).meta({ id: 'KeyRefInput' });
+
+    @Route('k')
+    class K {
+      @Get()
+      @Returns(200, Taken)
+      public taken(): unknown {
+        return null;
+      }
+
+      @Post()
+      @Body(KeyRef)
+      @Returns(200, KeyRef)
+      public save(): unknown {
+        return null;
+      }
+    }
+    const doc = docOf(K);
+
+    expect(doc.components?.schemas?.['KeyRefInput']).toMatchObject({
+      properties: { other: { type: 'string' } },
+    });
+    expect(doc.paths?.['/k']?.post?.requestBody).toMatchObject({
+      content: { 'application/json': { schema: { $ref: '#/components/schemas/KeyRefInput2' } } },
+    });
+  });
+
+  it('maps the discriminator of an input variant to the variants’ input components', () => {
+    const Message = z
+      .object({ type: z.literal('message'), text: z.string().default('') })
+      .meta({ id: 'Message' });
+    const Presence = z
+      .object({ type: z.literal('presence'), online: z.boolean() })
+      .meta({ id: 'Presence' });
+    const Event = z.discriminatedUnion('type', [Message, Presence]).meta({ id: 'Event' });
+
+    @Route('events')
+    class Events {
+      @Post()
+      @Body(Event)
+      @Returns(200, Event)
+      public send(): unknown {
+        return null;
+      }
+    }
+    const schemas = docOf(Events).components?.schemas ?? {};
+
+    expect(schemas['Event']).toMatchObject({
+      discriminator: {
+        propertyName: 'type',
+        mapping: {
+          message: '#/components/schemas/Message',
+          presence: '#/components/schemas/Presence',
+        },
+      },
+    });
+    expect(schemas['EventInput']).toMatchObject({
+      discriminator: {
+        propertyName: 'type',
+        mapping: {
+          message: '#/components/schemas/MessageInput',
+          presence: '#/components/schemas/Presence',
+        },
+      },
+    });
+  });
+});
+
 describe('recursive schemas', () => {
   function docOf(
     body: z.ZodType,

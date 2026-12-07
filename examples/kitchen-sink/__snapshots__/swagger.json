@@ -93,7 +93,7 @@
           {
             "name": "page",
             "in": "query",
-            "required": true,
+            "required": false,
             "schema": {
               "default": 1,
               "type": "integer",
@@ -104,7 +104,7 @@
           {
             "name": "limit",
             "in": "query",
-            "required": true,
+            "required": false,
             "schema": {
               "default": 20,
               "type": "integer",
@@ -437,7 +437,7 @@
           {
             "name": "page",
             "in": "query",
-            "required": true,
+            "required": false,
             "schema": {
               "default": 1,
               "type": "integer",
@@ -448,7 +448,7 @@
           {
             "name": "limit",
             "in": "query",
-            "required": true,
+            "required": false,
             "schema": {
               "default": 20,
               "type": "integer",
@@ -558,8 +558,7 @@
                 },
                 "required": [
                   "avatar"
-                ],
-                "additionalProperties": false
+                ]
               }
             }
           }
@@ -690,8 +689,7 @@
                 },
                 "required": [
                   "photos"
-                ],
-                "additionalProperties": false
+                ]
               }
             }
           }
