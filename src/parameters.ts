@@ -1,5 +1,14 @@
-import type { ZodType } from 'zod';
-import { addParam, setBodySchema, type ParamContext } from './metadata.js';
+import type { ZodObject, ZodType } from 'zod';
+import {
+  addParam,
+  setBodySchema,
+  setCookiesSchema,
+  setHeadersSchema,
+  setParamsSchema,
+  setQuerySchema,
+  type ParamContext,
+  type ParamMetadata,
+} from './metadata.js';
 import { parameterOnly } from './apply-decorators.js';
 
 /**
@@ -54,27 +63,68 @@ export function createParamDecorator<T, D = undefined>(
 }
 
 /**
- * Injects `req.params[name]` as a handler argument. Resolves to the value parsed
- * by `@Params` when present, otherwise the raw string from Express.
- *
- * @param name - Path parameter name (must match the `{name}` in the route path).
+ * Builds a `@Param`/`@QueryParam`/`@HeaderParam`/`@CookieParam` decorator: a
+ * name injects one value, a schema declares the request part's schema and
+ * injects the whole parsed object, and no argument injects the whole object.
  */
-export function Param(name: string): ParameterDecorator {
-  return parameterOnly('@Param()', (target, propertyKey, index) => {
-    addParam(target, String(propertyKey), { index, source: 'param', name });
+function partParam(
+  label: string,
+  source: 'param' | 'query' | 'header' | 'cookie',
+  setSchema: (target: object, handlerName: string, schema: ZodType) => void,
+  arg: string | ZodObject | undefined,
+): ParameterDecorator {
+  return parameterOnly(label, (target, propertyKey, index) => {
+    const handlerName = String(propertyKey);
+    const param: ParamMetadata = { index, source };
+    if (typeof arg === 'string') {
+      param.name = arg;
+    } else if (arg !== undefined) {
+      setSchema(target, handlerName, arg);
+    }
+    addParam(target, handlerName, param);
   });
 }
 
 /**
- * Injects `req.query[name]` as a handler argument. Resolves to the value parsed
- * by `@Query` when present, otherwise the raw (uncoerced) query value.
+ * Injects path parameters. Three forms, like {@link BodyParam}:
  *
- * @param name - Query string key.
+ * - `@Param('id')` — one path parameter: the value parsed by `@Params` when
+ *   present, otherwise the raw string from Express.
+ * - `@Param()` — all path parameters as an object (parsed by `@Params` when
+ *   present, otherwise the raw `req.params`).
+ * - `@Param(schema)` — all path parameters, **declaring the `@Params` schema
+ *   inline**. Don't combine it with a different `@Params` on the same handler.
+ *
+ * @param arg - A path parameter name (must match the `{name}` in the route
+ *   path), a `@Params` object schema, or omitted for all path parameters.
  */
-export function QueryParam(name: string): ParameterDecorator {
-  return parameterOnly('@QueryParam()', (target, propertyKey, index) => {
-    addParam(target, String(propertyKey), { index, source: 'query', name });
-  });
+export function Param(arg?: string | ZodObject): ParameterDecorator {
+  return partParam('@Param()', 'param', setParamsSchema, arg);
+}
+
+/**
+ * Injects the query string. Three forms, like {@link BodyParam}:
+ *
+ * - `@QueryParam('page')` — one query value: parsed by `@Query` when present,
+ *   otherwise the raw (uncoerced) value.
+ * - `@QueryParam()` — the whole query as an object (parsed by `@Query` when
+ *   present, otherwise the raw `req.query`).
+ * - `@QueryParam(schema)` — the whole parsed query, **declaring the `@Query`
+ *   schema inline**. Don't combine it with a different `@Query` on the same handler.
+ *
+ * Query values arrive as strings: use `z.coerce.number()` / `z.coerce.boolean()`
+ * for non-string fields.
+ *
+ * @param arg - A query key, a `@Query` object schema, or omitted for the whole query.
+ *
+ * @example
+ * ```ts
+ * @Get('tree')
+ * tree(@QueryParam(KeyTreeQuery) query: z.infer<typeof KeyTreeQuery>) {}
+ * ```
+ */
+export function QueryParam(arg?: string | ZodObject): ParameterDecorator {
+  return partParam('@QueryParam()', 'query', setQuerySchema, arg);
 }
 
 /**
@@ -145,30 +195,39 @@ export function Files(name: string): ParameterDecorator {
 }
 
 /**
- * Injects a request header value (case-insensitive) as a handler argument.
- * Resolves to the value parsed by `@Headers` when present, otherwise the raw
- * header from Express.
+ * Injects request headers. Three forms, like {@link BodyParam}:
  *
- * @param name - Header name, e.g. `'authorization'`.
+ * - `@HeaderParam('x-request-id')` — one header (case-insensitive): parsed by
+ *   `@Headers` when present, otherwise the raw header from Express.
+ * - `@HeaderParam()` — all headers as an object (parsed by `@Headers` when
+ *   present, otherwise the raw `req.headers`).
+ * - `@HeaderParam(schema)` — the parsed headers, **declaring the `@Headers`
+ *   schema inline** (lower-case keys). Don't combine it with a different
+ *   `@Headers` on the same handler.
+ *
+ * @param arg - A header name, a `@Headers` object schema, or omitted for all headers.
  */
-export function HeaderParam(name: string): ParameterDecorator {
-  return parameterOnly('@HeaderParam()', (target, propertyKey, index) => {
-    addParam(target, String(propertyKey), { index, source: 'header', name });
-  });
+export function HeaderParam(arg?: string | ZodObject): ParameterDecorator {
+  return partParam('@HeaderParam()', 'header', setHeadersSchema, arg);
 }
 
 /**
- * Injects a request cookie value as a handler argument. Resolves to the value
- * parsed by `@Cookies` when present, otherwise the raw cookie. covenix reads
- * `req.cookies`, so a cookie parser (e.g. `cookie-parser`) must run as middleware
- * ahead of the route.
+ * Injects request cookies. Three forms, like {@link BodyParam}:
  *
- * @param name - Cookie name, e.g. `'sid'`.
+ * - `@CookieParam('sid')` — one cookie: parsed by `@Cookies` when present,
+ *   otherwise the raw cookie.
+ * - `@CookieParam()` — all cookies as an object (parsed by `@Cookies` when
+ *   present, otherwise the raw `req.cookies`).
+ * - `@CookieParam(schema)` — the parsed cookies, **declaring the `@Cookies`
+ *   schema inline**. Don't combine it with a different `@Cookies` on the same handler.
+ *
+ * covenix reads `req.cookies`, so a cookie parser (e.g. `cookie-parser`) must run
+ * as middleware ahead of the route.
+ *
+ * @param arg - A cookie name, a `@Cookies` object schema, or omitted for all cookies.
  */
-export function CookieParam(name: string): ParameterDecorator {
-  return parameterOnly('@CookieParam()', (target, propertyKey, index) => {
-    addParam(target, String(propertyKey), { index, source: 'cookie', name });
-  });
+export function CookieParam(arg?: string | ZodObject): ParameterDecorator {
+  return partParam('@CookieParam()', 'cookie', setCookiesSchema, arg);
 }
 
 /**
