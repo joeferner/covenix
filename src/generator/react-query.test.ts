@@ -331,7 +331,12 @@ const STRICT_OPTIONS: ts.CompilerOptions = {
   lib: ['lib.es2022.d.ts', 'lib.dom.d.ts'],
   types: [],
   noEmit: true,
+  // Library .d.ts files aren't ours to check, and skipping them keeps this fast.
+  skipLibCheck: true,
 };
+
+/** A full type-check of react-query's types takes a few seconds on slow CI runners. */
+const COMPILE_TIMEOUT = 60_000;
 
 /** Consumer code: compiles only if the bindings are typed as intended. */
 const CONSUMER = `import { QueryClient } from '@tanstack/react-query';
@@ -373,30 +378,38 @@ export function describeError(error: ItemsGetError): string {
 `;
 
 describe('generateReactQueryClient — type-checks under strict mode', () => {
-  it('compiles with the base client, react-query and consumer code with zero diagnostics', () => {
-    const dir = scratch({
-      'api.gen.ts': generateTypeScriptClient(contract),
-      'api.hooks.gen.ts': hooks,
-      'consumer.ts': CONSUMER,
-    });
-    const program = ts.createProgram([join(dir, 'consumer.ts')], STRICT_OPTIONS);
-    const diagnostics = ts
-      .getPreEmitDiagnostics(program)
-      .map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n'));
-    expect(diagnostics).toEqual([]);
-  });
+  it(
+    'compiles with the base client, react-query and consumer code with zero diagnostics',
+    () => {
+      const dir = scratch({
+        'api.gen.ts': generateTypeScriptClient(contract),
+        'api.hooks.gen.ts': hooks,
+        'consumer.ts': CONSUMER,
+      });
+      const program = ts.createProgram([join(dir, 'consumer.ts')], STRICT_OPTIONS);
+      const diagnostics = ts
+        .getPreEmitDiagnostics(program)
+        .map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n'));
+      expect(diagnostics).toEqual([]);
+    },
+    COMPILE_TIMEOUT,
+  );
 
-  it('also compiles on top of the validating client', () => {
-    const dir = scratch({
-      'api.gen.ts': generateTypeScriptClient(contract, { validate: 'zod' }),
-      'api.hooks.gen.ts': hooks,
-    });
-    const program = ts.createProgram([join(dir, 'api.hooks.gen.ts')], STRICT_OPTIONS);
-    const diagnostics = ts
-      .getPreEmitDiagnostics(program)
-      .map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n'));
-    expect(diagnostics).toEqual([]);
-  });
+  it(
+    'also compiles on top of the validating client',
+    () => {
+      const dir = scratch({
+        'api.gen.ts': generateTypeScriptClient(contract, { validate: 'zod' }),
+        'api.hooks.gen.ts': hooks,
+      });
+      const program = ts.createProgram([join(dir, 'api.hooks.gen.ts')], STRICT_OPTIONS);
+      const diagnostics = ts
+        .getPreEmitDiagnostics(program)
+        .map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n'));
+      expect(diagnostics).toEqual([]);
+    },
+    COMPILE_TIMEOUT,
+  );
 });
 
 describe('base client runtime — error.is() and per-call signal', () => {
