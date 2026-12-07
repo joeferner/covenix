@@ -2,6 +2,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { stripTypeScriptTypes } from 'node:module';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import * as ts from 'typescript';
@@ -86,7 +87,7 @@ describe('generateTypeScriptClient — output', () => {
   it('emits a throwing call signature plus a .raw discriminated union', () => {
     // Default form returns the success body…
     expect(client).toContain(
-      '(args: { params: { id: string }; headers?: Record<string, string> }): Promise<User>;',
+      '(args: { params: { id: string }; headers?: Record<string, string> | undefined }): Promise<User>;',
     );
     // …and .raw returns the per-status union, each arm exposing response headers.
     expect(client).toContain(
@@ -95,7 +96,7 @@ describe('generateTypeScriptClient — output', () => {
   });
 
   it('types multipart bodies with File | Blob', () => {
-    expect(client).toContain('body: { avatar: File | Blob; caption?: string }');
+    expect(client).toContain('body: { avatar: File | Blob; caption?: string | undefined }');
   });
 
   it('types SSE responses as an async iterable and marks the spec as a stream', () => {
@@ -164,21 +165,29 @@ describe('generateTypeScriptClient — JSDoc from descriptions', () => {
   });
 });
 
+/**
+ * The strictest settings a consumer may compile the client with:
+ * `exactOptionalPropertyTypes` (#83) and `erasableSyntaxOnly` (#84) on top of `strict`.
+ */
+const STRICT_OPTIONS: ts.CompilerOptions = {
+  strict: true,
+  exactOptionalPropertyTypes: true,
+  erasableSyntaxOnly: true,
+  target: ts.ScriptTarget.ES2022,
+  module: ts.ModuleKind.NodeNext,
+  moduleResolution: ts.ModuleResolutionKind.NodeNext,
+  lib: ['lib.es2022.d.ts', 'lib.dom.d.ts'],
+  noEmit: true,
+  skipLibCheck: true,
+};
+
 describe('generateTypeScriptClient — type-checks under strict mode', () => {
   it('produces a client module with zero compiler diagnostics', () => {
     const dir = mkdtempSync(join(tmpdir(), 'covenix-client-'));
     const file = join(dir, 'api.gen.ts');
     writeFileSync(file, client);
     try {
-      const program = ts.createProgram([file], {
-        strict: true,
-        target: ts.ScriptTarget.ES2022,
-        module: ts.ModuleKind.NodeNext,
-        moduleResolution: ts.ModuleResolutionKind.NodeNext,
-        lib: ['lib.es2022.d.ts', 'lib.dom.d.ts'],
-        noEmit: true,
-        skipLibCheck: true,
-      });
+      const program = ts.createProgram([file], STRICT_OPTIONS);
       const diagnostics = ts
         .getPreEmitDiagnostics(program)
         .map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n'));
@@ -533,15 +542,7 @@ function strictDiagnostics(source: string): string[] {
   tmpDirs.push(dir);
   const file = join(dir, 'api.gen.ts');
   writeFileSync(file, source);
-  const program = ts.createProgram([file], {
-    strict: true,
-    target: ts.ScriptTarget.ES2022,
-    module: ts.ModuleKind.NodeNext,
-    moduleResolution: ts.ModuleResolutionKind.NodeNext,
-    lib: ['lib.es2022.d.ts', 'lib.dom.d.ts'],
-    noEmit: true,
-    skipLibCheck: true,
-  });
+  const program = ts.createProgram([file], STRICT_OPTIONS);
   return ts
     .getPreEmitDiagnostics(program)
     .map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n'));
@@ -583,7 +584,7 @@ describe('generateTypeScriptClient — input types for request defaults', () => 
       'export interface KeyRef {\n  connectionId: string;\n  key: string;\n  keyEncoding: "utf8" | "base64";\n}',
     );
     expect(source).toContain(
-      'export interface KeyRefInput {\n  connectionId: string;\n  key: string;\n  keyEncoding?: "utf8" | "base64";\n}',
+      'export interface KeyRefInput {\n  connectionId: string;\n  key: string;\n  keyEncoding?: "utf8" | "base64" | undefined;\n}',
     );
     expect(source).toContain('read: { (args: { body: KeyRefInput; headers?');
   });
@@ -647,10 +648,10 @@ describe('generateTypeScriptClient — a schema used in both request and respons
 
   it('uses the input variant for the body and the output type for the response', () => {
     expect(source).toContain(
-      'echo: { (args: { body: KeyRefInput; headers?: Record<string, string> }): Promise<KeyRef>;',
+      'echo: { (args: { body: KeyRefInput; headers?: Record<string, string> | undefined }): Promise<KeyRef>;',
     );
     expect(source).toContain('keyEncoding: Encoding;');
-    expect(source).toContain('keyEncoding?: Encoding;');
+    expect(source).toContain('keyEncoding?: Encoding | undefined;');
   });
 
   it('makes a nested input variant reference the input variants of its children', () => {
@@ -794,15 +795,7 @@ describe('generated clients — recursive z.json() (JsonValue)', () => {
     tmpDirs.push(dir);
     const file = join(dir, 'api.gen.ts');
     writeFileSync(file, generateTypeScriptClient(contract, { validate: 'zod' }));
-    const program = ts.createProgram([file], {
-      strict: true,
-      target: ts.ScriptTarget.ES2022,
-      module: ts.ModuleKind.NodeNext,
-      moduleResolution: ts.ModuleResolutionKind.NodeNext,
-      lib: ['lib.es2022.d.ts', 'lib.dom.d.ts'],
-      noEmit: true,
-      skipLibCheck: true,
-    });
+    const program = ts.createProgram([file], STRICT_OPTIONS);
     const diagnostics = ts
       .getPreEmitDiagnostics(program)
       .map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n'));
@@ -820,4 +813,66 @@ describe('generated clients — recursive z.json() (JsonValue)', () => {
     );
     await expect(api.save({ body: { doc } })).resolves.toEqual({ doc });
   });
+});
+
+describe('generated clients — strict consumer settings (#83, #84)', () => {
+  const Item = z
+    .object({ name: z.string(), label: z.string().optional(), size: z.number().default(1) })
+    .meta({ id: 'StrictItem' });
+
+  @Route('items')
+  class ItemsController {
+    @Get()
+    @Query(z.object({ q: z.string().optional() }))
+    @Returns(200, Item)
+    public get(): unknown {
+      return { name: 'a', size: 1 };
+    }
+
+    @Post()
+    @Body(Item)
+    @Returns(200, Item)
+    public create(): unknown {
+      return { name: 'a', size: 1 };
+    }
+  }
+  const contract = generateContract([ItemsController], { title: 'T', version: '1.0.0' });
+
+  /** Diagnostics for a client plus usage code, written inside the repo so zod resolves. */
+  function diagnostics(source: string): string[] {
+    const dir = mkdtempSync(join(process.cwd(), 'covenix-strict-'));
+    tmpDirs.push(dir);
+    const file = join(dir, 'api.gen.ts');
+    writeFileSync(file, source);
+    return ts
+      .getPreEmitDiagnostics(ts.createProgram([file], STRICT_OPTIONS))
+      .map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n'));
+  }
+
+  /** Calls that pass an explicit undefined where a field may be omitted. */
+  const usage = `
+const api = createClient({ baseUrl: '', headers: undefined, fetch: undefined });
+export async function use(): Promise<void> {
+  const item = await api.get({ query: { q: undefined }, headers: undefined });
+  const label: string | undefined = item.label;
+  await api.create({ body: { name: label ?? 'x', label: undefined, size: undefined } });
+}
+`;
+
+  it.each(['types', 'zod'] as const)(
+    'compiles the %s client with exactOptionalPropertyTypes and erasableSyntaxOnly',
+    (validate) => {
+      const source = generateTypeScriptClient(contract, validate === 'zod' ? { validate } : {});
+      expect(source).toContain('label?: string | undefined;');
+      expect(diagnostics(source + usage)).toEqual([]);
+    },
+  );
+
+  it.each(['types', 'zod'] as const)(
+    'emits the %s client in erasable syntax, so Node type stripping can run it',
+    (validate) => {
+      const source = generateTypeScriptClient(contract, validate === 'zod' ? { validate } : {});
+      expect(() => stripTypeScriptTypes(source)).not.toThrow();
+    },
+  );
 });

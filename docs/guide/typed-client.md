@@ -104,7 +104,7 @@ export interface KeyRef {
 }
 export interface KeyRefInput {
   key: string;
-  keyEncoding?: 'utf8' | 'base64'; // requests: the server fills it in
+  keyEncoding?: 'utf8' | 'base64' | undefined; // requests: the server fills it in
 }
 ```
 
@@ -234,6 +234,11 @@ Being honest about the edges:
 - **`z.date()` is `string` by default, `Date` when validating.** Dates travel as
   ISO strings over JSON, so the types-only client types them `string` (the honest
   wire type); the validating client revives them to real `Date`s.
+- **It compiles under strict settings.** The generated file type-checks with
+  `strict`, `exactOptionalPropertyTypes` and `erasableSyntaxOnly`, so it fits
+  current Vite templates. It uses only erasable syntax, so Node's built-in type
+  stripping can import the `.ts` file directly, e.g. from tests. Optional fields
+  are typed `field?: T | undefined`, matching zod's types.
 - **No React Query / framework hooks** — but the contract is open for a generator
   that emits them ([#28](https://github.com/joeferner/covenix/issues/28)).
 
