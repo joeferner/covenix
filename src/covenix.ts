@@ -11,7 +11,7 @@ import {
   type SseResponseDecl,
 } from './metadata.js';
 import { COVENIX_PRINCIPAL } from './parameters.js';
-import { Readable } from 'node:stream';
+import { Readable, pipeline } from 'node:stream';
 import { Blob, File } from 'node:buffer';
 import { openAsBlob } from 'node:fs';
 import { resolve as resolvePath } from 'node:path';
@@ -440,17 +440,38 @@ function applyFileHeaders(res: Response, file: FileHeaderFields): void {
 }
 
 /**
+ * Streams a body to the response with `stream.pipeline`, which ties the two
+ * together. If the body fails, the response is destroyed (the client sees an
+ * aborted body rather than one that never ends) and the error goes to `next`,
+ * to be logged by the error pipeline. If the client goes away first, the body is
+ * destroyed, releasing its source (a file, a database cursor); that is not a
+ * server error, so nothing is reported.
+ */
+function pipeBody(body: Readable, res: Response, next: NextFunction): void {
+  pipeline(body, res, (err) => {
+    if (err && err.code !== 'ERR_STREAM_PREMATURE_CLOSE') {
+      next(err);
+    }
+  });
+}
+
+/**
  * Streams a {@link FileResponse} to the client: sets Content-Disposition and
  * Content-Type, applies any extra headers, then sends the buffer or pipes the
  * stream. `fallbackStatus` is the route's success status, used when the
  * FileResponse doesn't set its own.
  */
-function sendFile(res: Response, file: FileResponse, fallbackStatus: number): void {
+function sendFile(
+  res: Response,
+  file: FileResponse,
+  fallbackStatus: number,
+  next: NextFunction,
+): void {
   res.status(file.status ?? fallbackStatus);
   applyFileHeaders(res, file);
   applyCookies(res, file.cookies);
   if (file.body instanceof Readable) {
-    file.body.pipe(res);
+    pipeBody(file.body, res, next);
   } else {
     res.end(file.body);
   }
@@ -474,6 +495,7 @@ async function sendRangeFile(
   res: Response,
   file: RangeFileResponse,
   fallbackStatus: number,
+  next: NextFunction,
 ): Promise<void> {
   if (isPathBody(file.body)) {
     const headers: Record<string, string | string[]> = {};
@@ -527,7 +549,7 @@ async function sendRangeFile(
     applyCookies(res, file.cookies);
     res.setHeader('Content-Range', `bytes ${start}-${end}/${size}`);
     res.setHeader('Content-Length', String(end - start + 1));
-    sendBinary(res, chunk);
+    sendBinary(res, chunk, next);
     return;
   }
 
@@ -537,13 +559,13 @@ async function sendRangeFile(
   applyFileHeaders(res, file);
   applyCookies(res, file.cookies);
   res.setHeader('Content-Length', String(size));
-  sendBinary(res, chunk);
+  sendBinary(res, chunk, next);
 }
 
-/** Sends bytes (via `res.end`) or pipes a stream. */
-function sendBinary(res: Response, chunk: Uint8Array | Readable): void {
+/** Sends bytes (via `res.end`) or pipes a stream (see {@link pipeBody}). */
+function sendBinary(res: Response, chunk: Uint8Array | Readable, next: NextFunction): void {
   if (chunk instanceof Readable) {
-    chunk.pipe(res);
+    pipeBody(chunk, res, next);
   } else {
     res.end(Buffer.from(chunk));
   }
@@ -1216,12 +1238,12 @@ export class Covenix {
           }
           // A FileResponse streams a binary body; skip JSON + response validation.
           if (value instanceof FileResponse) {
-            sendFile(res, value, status);
+            sendFile(res, value, status, next);
             return;
           }
           // A RangeFileResponse additionally honors HTTP Range (async-capable).
           if (value instanceof RangeFileResponse) {
-            sendRangeFile(req, res, value, status).catch(next);
+            sendRangeFile(req, res, value, status, next).catch(next);
             return;
           }
           // An HttpResponse carries status/headers/cookies alongside a validated
