@@ -303,13 +303,13 @@ On the client side, dates depend on whether you generate a validating client:
 
 These enrich the OpenAPI operation and the generated client's JSDoc.
 
-| Decorator                  | Effect                                                 |
-| -------------------------- | ------------------------------------------------------ |
-| `@Summary(text)`           | Operation `summary`.                                   |
-| `@Description(text)`       | Operation `description`.                               |
-| `@OperationId(id)`         | Operation `operationId` (defaults to the method name). |
-| `@Deprecated()`            | Marks the operation deprecated.                        |
-| `@Example(value, status?)` | An example for the request body or a response status.  |
+| Decorator                  | Effect                                                                                     |
+| -------------------------- | ------------------------------------------------------------------------------------------ |
+| `@Summary(text)`           | Operation `summary`.                                                                       |
+| `@Description(text)`       | Operation `description`.                                                                   |
+| `@OperationId(id)`         | Operation `operationId` (defaults to the method name; must be unique, a duplicate throws). |
+| `@Deprecated()`            | Marks the operation deprecated.                                                            |
+| `@Example(value, status?)` | An example for the request body or a response status.                                      |
 
 ## Security & middleware
 

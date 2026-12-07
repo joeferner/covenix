@@ -6,6 +6,7 @@ import { downConvertToV30 } from './downconvert.js';
 import { collectDiscriminators, type DiscriminatorInfo } from './discriminator.js';
 import type { SecuritySchemes } from './security.js';
 import { isJsonSchema, JSON_VALUE_ID } from './contract-convert.js';
+import { assertUniqueOperationIds, operationIdFor } from './operation-id.js';
 
 /**
  * OpenAPI specification version to emit. covenix produces **`'3.1'`** by default
@@ -54,6 +55,25 @@ export interface ControllerSource {
   prototype: object;
   /** Base path prepended to the controller's `@Route` prefix; defaults to none. */
   basePrefix?: string | undefined;
+  /**
+   * Prefix for the operationIds of this mount, joined with `_` (`'v2'` turns
+   * `list` into `v2_list`). Keeps operationIds unique when a controller is
+   * mounted more than once; defaults to none.
+   */
+  operationIdPrefix?: string | undefined;
+}
+
+/** Converts {@link StaticController}s to the {@link ControllerSource}s they describe. */
+export function toControllerSources(controllers: StaticController[]): ControllerSource[] {
+  return controllers.map((c) =>
+    'controller' in c
+      ? {
+          prototype: c.controller.prototype,
+          basePrefix: c.prefix,
+          operationIdPrefix: c.operationIdPrefix,
+        }
+      : { prototype: c.prototype },
+  );
 }
 
 /**
@@ -283,15 +303,19 @@ class DocumentBuilder {
     info: OpenApiInfo,
     options: OpenApiOptions = {},
   ): OpenApiDocument {
+    assertUniqueOperationIds(sources);
     const paths: OpenAPIV3_1.PathsObject = {};
-    for (const { prototype: proto, basePrefix } of sources) {
+    for (const { prototype: proto, basePrefix, operationIdPrefix } of sources) {
       // The registration-time base path (e.g. `/v1`) sits in front of the
       // controller's own `@Route` prefix; the join collapses empty segments.
       const prefix = basePrefix ? `${basePrefix}/${getPrefix(proto)}` : getPrefix(proto);
       for (const route of getRoutes(proto)) {
         const path = toOpenApiPath(prefix, route.path);
         const item: OpenAPIV3_1.PathItemObject = paths[path] ?? {};
-        (item as Record<string, OpenAPIV3_1.OperationObject>)[route.method] = this.operation(route);
+        (item as Record<string, OpenAPIV3_1.OperationObject>)[route.method] = this.operation(
+          route,
+          operationIdPrefix,
+        );
         paths[path] = item;
       }
     }
@@ -325,7 +349,7 @@ class DocumentBuilder {
     return document;
   }
 
-  private operation(route: RouteMetadata): OpenAPIV3_1.OperationObject {
+  private operation(route: RouteMetadata, operationIdPrefix?: string): OpenAPIV3_1.OperationObject {
     const examples = route.examples ?? [];
     const parameters: OpenAPIV3_1.ParameterObject[] = [
       ...(route.params ? this.parameters(route.params, 'path') : []),
@@ -379,9 +403,9 @@ class DocumentBuilder {
     if (route.description) {
       operation.description = route.description;
     }
-    // Defaults to the handler method name; @OperationId overrides. (Operation ids
-    // must be unique across the document — override when method names collide.)
-    operation.operationId = route.operationId ?? route.handlerName;
+    // Defaults to the handler method name; @OperationId overrides; the mount's
+    // operationIdPrefix goes in front. Uniqueness is checked in build().
+    operation.operationId = operationIdFor(route, operationIdPrefix);
     if (route.deprecated) {
       operation.deprecated = true;
     }
@@ -548,12 +572,17 @@ export function generateOpenApiDocument(
 
 /**
  * One static controller for {@link generateSwagger}: either a controller class
- * directly, or a class wrapped with a registration-time `prefix` (the static
- * analogue of `api.register(c, { prefix })` / `api.group(prefix, …)`).
+ * directly, or a class wrapped with a registration-time `prefix` and/or
+ * `operationIdPrefix` (the static analogue of `api.register(c, { prefix })` /
+ * `api.group(prefix, …)`).
  */
 export type StaticController =
   | { prototype: object }
-  | { controller: { prototype: object }; prefix?: string | undefined };
+  | {
+      controller: { prototype: object };
+      prefix?: string | undefined;
+      operationIdPrefix?: string | undefined;
+    };
 
 /**
  * Standalone, instance-free OpenAPI generation: pass the controller classes
@@ -581,13 +610,5 @@ export function generateSwagger(
   info: OpenApiInfo = { title: 'API', version: '1.0.0' },
   options: OpenApiOptions = {},
 ): OpenApiDocument {
-  return generateOpenApiDocument(
-    controllers.map((c) =>
-      'controller' in c
-        ? { prototype: c.controller.prototype, basePrefix: c.prefix }
-        : { prototype: c.prototype },
-    ),
-    info,
-    options,
-  );
+  return generateOpenApiDocument(toControllerSources(controllers), info, options);
 }
