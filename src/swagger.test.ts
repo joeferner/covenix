@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import SwaggerParser from '@apidevtools/swagger-parser';
 import { z } from 'zod';
 import { generateSwagger, toJsonSchema } from './swagger.js';
-import { apiKey as apiKeyScheme, bearer } from './security.js';
+import { apiKey as apiKeyScheme, basic, bearer, oauth2 } from './security.js';
 import { Covenix } from './covenix.js';
 import {
   Body,
@@ -492,6 +492,60 @@ describe('api.swagger()', () => {
       bearerAuth: { type: 'http', scheme: 'bearer' },
       apiKey: { type: 'apiKey', in: 'header', name: 'X-API-Key' },
     });
+  });
+
+  it('emits the description option of every scheme builder', async () => {
+    @Route('secure')
+    class SecureController {
+      @Get()
+      @Security('bearerAuth')
+      @Security('basicAuth')
+      @Security('apiKey')
+      @Security('oauth')
+      @Returns(200, z.object({ ok: z.boolean() }))
+      public get(): unknown {
+        return { ok: true };
+      }
+    }
+    const flows = {
+      clientCredentials: { tokenUrl: 'https://auth.test/token', scopes: { read: 'Read' } },
+    };
+    const api = new Covenix({
+      info: { title: 'API', version: '1.0.0' },
+      security: {
+        bearerAuth: bearer(() => ({}), { bearerFormat: 'JWT', description: 'A **JWT**.' }),
+        basicAuth: basic(() => ({}), { description: 'User and password.' }),
+        apiKey: apiKeyScheme({ in: 'header', name: 'X-API-Key' }, () => ({}), {
+          description: 'Key from the dashboard.',
+        }),
+        oauth: oauth2(flows, () => ({}), { description: 'Client credentials.' }),
+        plain: bearer(() => ({})),
+      },
+    });
+    api.register(new SecureController());
+    const doc = api.swagger();
+
+    expect(doc.components?.securitySchemes).toEqual({
+      bearerAuth: {
+        type: 'http',
+        scheme: 'bearer',
+        bearerFormat: 'JWT',
+        description: 'A **JWT**.',
+      },
+      basicAuth: { type: 'http', scheme: 'basic', description: 'User and password.' },
+      apiKey: {
+        type: 'apiKey',
+        in: 'header',
+        name: 'X-API-Key',
+        description: 'Key from the dashboard.',
+      },
+      oauth: { type: 'oauth2', flows, description: 'Client credentials.' },
+      plain: { type: 'http', scheme: 'bearer' },
+    });
+    await expect(SwaggerParser.validate(structuredClone(doc))).resolves.toBeDefined();
+    await expect(
+      SwaggerParser.validate(api.swagger({ specVersion: '3.0' })),
+    ).resolves.toBeDefined();
   });
 
   describe('specVersion', () => {

@@ -48,8 +48,17 @@ export interface SecurityScheme {
 /** The `security` map passed to `new Covenix({ security })`, keyed by scheme name. */
 export type SecurityConfig = Record<string, SecurityScheme>;
 
+/** The OpenAPI options shared by every scheme builder. */
+export interface SchemeOptions {
+  /**
+   * A description of the scheme, emitted as the `description` of its
+   * `components.securitySchemes` entry (CommonMark is allowed).
+   */
+  description?: string;
+}
+
 /** The `WWW-Authenticate` options shared by the {@link bearer} and {@link basic} builders. */
-export interface HttpChallengeOptions {
+export interface HttpChallengeOptions extends SchemeOptions {
   /** The `realm` parameter of the `WWW-Authenticate` challenge (e.g. `'api'`). */
   realm?: string;
   /**
@@ -69,9 +78,14 @@ export interface BearerOptions extends HttpChallengeOptions {
 export type BasicOptions = HttpChallengeOptions;
 
 /** Options for the {@link apiKey} and {@link oauth2} builders. */
-export interface ChallengeOptions {
+export interface ChallengeOptions extends SchemeOptions {
   /** The `WWW-Authenticate` challenge to send on a `401`; none by default. */
   challenge?: string;
+}
+
+/** The `description` of a scheme object, when the options give one. */
+function description(options: SchemeOptions): { description?: string } {
+  return options.description !== undefined ? { description: options.description } : {};
 }
 
 /** Formats `value` as an HTTP `quoted-string` (RFC 9110 §5.6.4). */
@@ -160,8 +174,9 @@ function apiKeyValue(
  * @param handler - Resolves the request to a principal, or `null` for `401`. Its
  *   third argument is the token (without the `Bearer ` prefix), or `undefined`
  *   when the request sends none.
- * @param options - Optional `bearerFormat` hint for the OpenAPI document, and the
- *   `realm` (or a whole `challenge`, or `false` for none) for `WWW-Authenticate`.
+ * @param options - Optional `bearerFormat` hint and `description` for the OpenAPI
+ *   document, and the `realm` (or a whole `challenge`, or `false` for none) for
+ *   `WWW-Authenticate`.
  *
  * @example
  * ```ts
@@ -174,6 +189,7 @@ export function bearer(handler: CredentialHandler, options: BearerOptions = {}):
       type: 'http',
       scheme: 'bearer',
       ...(options.bearerFormat ? { bearerFormat: options.bearerFormat } : {}),
+      ...description(options),
     },
     handler: (req, scopes) => handler(req, scopes, bearerToken(req)),
     ...httpChallenge('Bearer', options),
@@ -189,11 +205,11 @@ export function bearer(handler: CredentialHandler, options: BearerOptions = {}):
  *
  * @param handler - Resolves the request to a principal, or `null` for `401`.
  * @param options - The `realm` (or a whole `challenge`, or `false` for none) for
- *   `WWW-Authenticate`.
+ *   `WWW-Authenticate`, and a `description` for the OpenAPI document.
  */
 export function basic(handler: SecurityHandler, options: BasicOptions = {}): SecurityScheme {
   return {
-    scheme: { type: 'http', scheme: 'basic' },
+    scheme: { type: 'http', scheme: 'basic', ...description(options) },
     handler,
     ...httpChallenge('Basic', options, 'api'),
   };
@@ -214,7 +230,8 @@ export function basic(handler: SecurityHandler, options: BasicOptions = {}): Sec
  *
  * @param location - Where the key is sent (`in`) and under what `name`.
  * @param handler - Resolves the request to a principal, or `null` for `401`.
- * @param options - An optional `WWW-Authenticate` `challenge`.
+ * @param options - An optional `WWW-Authenticate` `challenge`, and a `description`
+ *   for the OpenAPI document.
  *
  * @example
  * ```ts
@@ -227,7 +244,7 @@ export function apiKey(
   options: ChallengeOptions = {},
 ): SecurityScheme {
   return {
-    scheme: { type: 'apiKey', in: location.in, name: location.name },
+    scheme: { type: 'apiKey', in: location.in, name: location.name, ...description(options) },
     handler: (req, scopes) => handler(req, scopes, apiKeyValue(req, location)),
     ...(options.challenge !== undefined ? { challenge: options.challenge } : {}),
   };
@@ -241,7 +258,8 @@ export function apiKey(
  *
  * @param flows - The OAuth2 flows object (implicit/password/clientCredentials/authorizationCode).
  * @param handler - Resolves the request to a principal, or `null` for `401`.
- * @param options - An optional `WWW-Authenticate` `challenge`.
+ * @param options - An optional `WWW-Authenticate` `challenge`, and a `description`
+ *   for the OpenAPI document.
  */
 export function oauth2(
   flows: OpenAPIV3_1.OAuth2SecurityScheme['flows'],
@@ -249,7 +267,7 @@ export function oauth2(
   options: ChallengeOptions = {},
 ): SecurityScheme {
   return {
-    scheme: { type: 'oauth2', flows },
+    scheme: { type: 'oauth2', flows, ...description(options) },
     handler,
     ...(options.challenge !== undefined ? { challenge: options.challenge } : {}),
   };
