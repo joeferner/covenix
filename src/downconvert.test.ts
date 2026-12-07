@@ -52,6 +52,16 @@ describe('downConvertToV30', () => {
       expect(convert({ type: ['string', 'null'] })).toEqual({ type: 'string', nullable: true });
     });
 
+    it('spells a multi-type array as anyOf (3.0 type must be a single string)', () => {
+      expect(convert({ type: ['string', 'number'] })).toEqual({
+        anyOf: [{ type: 'string' }, { type: 'number' }],
+      });
+      expect(convert({ type: ['string', 'number', 'null'] })).toEqual({
+        anyOf: [{ type: 'string' }, { type: 'number' }],
+        nullable: true,
+      });
+    });
+
     it('leaves a non-nullable composition untouched', () => {
       const out = convert({ anyOf: [{ type: 'string' }, { type: 'number' }] });
       expect(out).toEqual({ anyOf: [{ type: 'string' }, { type: 'number' }] });

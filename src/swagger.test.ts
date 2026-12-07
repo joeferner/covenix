@@ -47,6 +47,35 @@ describe('toJsonSchema', () => {
     expect(json.properties?.inner).toMatchObject({ $ref: '#/$defs/Inner' });
     expect(json.$defs?.Inner).toMatchObject({ type: 'object' });
   });
+
+  it('inlines the body of a named root schema rather than a bare $ref', () => {
+    const Named = z.object({ x: z.string() }).meta({ id: 'Named' });
+    const json = toJsonSchema(Named);
+
+    expect(json).not.toHaveProperty('$ref');
+    expect(json).not.toHaveProperty('$defs');
+    expect(json).toMatchObject({ type: 'object', properties: { x: { type: 'string' } } });
+  });
+
+  it('keeps the $defs entry of a recursive named root schema', () => {
+    const Node: z.ZodType = z
+      .object({
+        name: z.string(),
+        get children() {
+          return z.array(Node);
+        },
+      })
+      .meta({ id: 'TreeNode' });
+    const json = toJsonSchema(Node);
+
+    expect(json).not.toHaveProperty('$ref');
+    expect(json).toMatchObject({ type: 'object', properties: { name: { type: 'string' } } });
+    // Every `#/$defs/X` reference left in the output still resolves.
+    const refs = [...JSON.stringify(json).matchAll(/"#\/\$defs\/([^"]+)"/g)].map((m) => m[1]);
+    for (const ref of refs) {
+      expect(json.$defs).toHaveProperty(ref as string);
+    }
+  });
 });
 
 describe('api.swagger()', () => {
@@ -96,6 +125,45 @@ describe('api.swagger()', () => {
     expect(params).toContainEqual(
       expect.objectContaining({ name: 'verbose', in: 'query', required: false }),
     );
+  });
+
+  it('decomposes a named (.meta({ id })) parameter schema and keeps named bodies intact', () => {
+    // Zod 4.6+ emits a named root as a bare `$ref` into `$defs`; covenix must
+    // still find its properties, and must not register a self-referencing component.
+    const ItemRef = z
+      .object({ id: z.string(), verbose: z.coerce.boolean().optional() })
+      .meta({ id: 'ItemRef' });
+
+    @Route('items')
+    class ItemsController {
+      @Get()
+      @Query(ItemRef)
+      @Returns(200, z.object({ ok: z.boolean() }))
+      public info(): unknown {
+        return null;
+      }
+
+      @Post()
+      @Body(ItemRef)
+      @Returns(200, ItemRef)
+      public save(): unknown {
+        return null;
+      }
+    }
+    const api = new Covenix({ info: { title: 'T', version: '1.0.0' } });
+    api.register(new ItemsController());
+    const doc = api.swagger();
+
+    expect(doc.paths?.['/items']?.get?.parameters).toEqual([
+      { name: 'id', in: 'query', required: true, schema: { type: 'string' } },
+      { name: 'verbose', in: 'query', required: false, schema: { type: 'boolean' } },
+    ]);
+    expect(doc.components?.schemas?.['ItemRef']).toEqual({
+      type: 'object',
+      properties: { id: { type: 'string' }, verbose: { type: 'boolean' } },
+      required: ['id'],
+      additionalProperties: false,
+    });
   });
 
   it('hoists a property-level deprecated flag onto the parameter object', () => {

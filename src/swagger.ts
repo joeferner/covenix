@@ -74,7 +74,7 @@ export type OpenApiDocument = OpenAPIV3_1.Document;
  * @returns The schema as JSON Schema (draft 2020-12).
  */
 export function toJsonSchema(schema: ZodType): JsonSchema {
-  return z.toJSONSchema(schema, {
+  const json = z.toJSONSchema(schema, {
     // `z.date()` (and other types JSON Schema can't represent) would otherwise
     // throw; emit them as `any` and then give dates the conventional OpenAPI
     // representation. A JS `Date` travels as an ISO string over JSON.
@@ -87,6 +87,41 @@ export function toJsonSchema(schema: ZodType): JsonSchema {
       }
     },
   });
+  return inlineRootRef(json);
+}
+
+/**
+ * Normalizes the root of a converted named schema to the inlined form. Newer
+ * Zod (seen in 4.6.7; 4.4.3 did not) emits a schema named via `.meta({ id })`
+ * as a bare root `{ $ref: '#/$defs/<id>' }` with the body under `$defs`; earlier
+ * versions inlined the body at the root. Callers read the root's `properties`
+ * (parameter decomposition) and register the root as the `<id>` component, so
+ * both need the body there. The `$defs` entry is kept only if something inside
+ * still references it (a recursive schema).
+ */
+function inlineRootRef(json: JsonSchema): JsonSchema {
+  const root = json as unknown as Record<string, unknown>;
+  const ref = root['$ref'];
+  const defs = root['$defs'] as Record<string, Record<string, unknown>> | undefined;
+  if (typeof ref !== 'string' || !ref.startsWith('#/$defs/') || !defs) {
+    return json;
+  }
+  const name = ref.slice('#/$defs/'.length);
+  const body = defs[name];
+  if (!body) {
+    return json;
+  }
+  const { $ref: _ref, $defs: _defs, ...rest } = root;
+  delete defs[name];
+  const inlined: Record<string, unknown> = { ...rest, ...body };
+  if (JSON.stringify([inlined, defs]).includes(JSON.stringify(ref))) {
+    // Still referenced from within (recursion): keep the definition.
+    defs[name] = body;
+  }
+  if (Object.keys(defs).length > 0) {
+    inlined['$defs'] = defs;
+  }
+  return inlined;
 }
 
 /**
