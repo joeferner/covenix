@@ -90,18 +90,18 @@ export function generateTypeScriptClient(
 }
 
 /** A named group of operations under a single client key (a tag). */
-interface OperationGroup {
+export interface OperationGroup {
   key: string;
   operations: ContractOperation[];
 }
 
 /** An operation's method name in the client (its group already names the tag). */
-function clientName(op: ContractOperation): string {
+export function clientName(op: ContractOperation): string {
   return op.clientName ?? op.operationId;
 }
 
 /** Splits operations into root (untagged) and tag groups (keyed by first tag). */
-function groupOperations(operations: ContractOperation[]): {
+export function groupOperations(operations: ContractOperation[]): {
   root: ContractOperation[];
   groups: OperationGroup[];
 } {
@@ -232,7 +232,7 @@ export function propKey(name: string): string {
  * Renders a JSDoc block at the given indent from a description / summary /
  * deprecated flag, or `''` when there's nothing to document.
  */
-function jsdoc(
+export function jsdoc(
   indent: string,
   parts: {
     summary?: string | undefined;
@@ -434,7 +434,7 @@ function argsType(op: ContractOperation): { type: string; optional: boolean } {
     required = true;
   }
   if (op.query) {
-    const queryRequired = op.query.kind === 'object' && hasRequiredProp(op.query);
+    const queryRequired = isQueryRequired(op);
     members.push(
       `query${queryRequired ? '' : '?'}: ${tsType(op.query, 'input')}${queryRequired ? '' : ' | undefined'}`,
     );
@@ -445,7 +445,19 @@ function argsType(op: ContractOperation): { type: string; optional: boolean } {
     required = true;
   }
   members.push('headers?: Record<string, string> | undefined');
+  // Aborts the request (e.g. TanStack Query passes one to cancel an unmounted query).
+  members.push('signal?: AbortSignal | undefined');
   return { type: `{ ${members.join('; ')} }`, optional: !required };
+}
+
+/** Whether a caller must send the operation's `query` (it has a required field). */
+export function isQueryRequired(op: ContractOperation): boolean {
+  return op.query?.kind === 'object' && hasRequiredProp(op.query);
+}
+
+/** Whether a caller may omit the operation's `args` entirely (see {@link argsType}). */
+export function isArgsOptional(op: ContractOperation): boolean {
+  return !op.params && !op.body && !isQueryRequired(op);
 }
 
 /** Whether an object node has at least one property a caller must send. */
@@ -469,12 +481,12 @@ function responseBodyType(response: ContractResponse): string {
 }
 
 /** Whether an operation has any `text/event-stream` (SSE) response. */
-function isStreaming(op: ContractOperation): boolean {
+export function isStreaming(op: ContractOperation): boolean {
   return Object.values(op.responses).some((r) => r.sse !== undefined);
 }
 
 /** Whether an operation has any binary/file response (returned as a `Blob`). */
-function isBinary(op: ContractOperation): boolean {
+export function isBinary(op: ContractOperation): boolean {
   return Object.values(op.responses).some((r) => r.file !== undefined);
 }
 

@@ -31,6 +31,8 @@ import {
   FileResponse,
   RangeFileResponse,
   HttpResponse,
+  Paginate,
+  ReadOnly,
 } from 'covenix';
 import {
   CreateUserSchema,
@@ -41,11 +43,17 @@ import {
   AvatarUploadSchema,
   GalleryUploadSchema,
   UploadResultSchema,
+  UserPageSchema,
+  UserScanPageSchema,
+  UserScanQuerySchema,
+  UserSearchSchema,
   type CreateUser,
   type UpdateUser,
   type UserList,
   type UploadResult,
   type User,
+  type UserPage,
+  type UserScanPage,
 } from '@kitchen-sink/schemas';
 import type { UserService } from '../services/UserService.js';
 
@@ -62,6 +70,10 @@ export class UsersController {
   @Get()
   @Summary('List users (paginated)')
   @Query(PaginationQuerySchema)
+  // Page-number paging: the response has no "next" field (the client computes
+  // page + 1 while page * limit < total), so @Paginate names only the param and
+  // the generated infinite query takes a getNextPageParam option.
+  @Paginate({ param: 'page' })
   // Declare a response header — documented in the OpenAPI `responses.200.headers`.
   @Returns(200, UserListSchema, {
     headers: { 'X-Total-Count': z.number().int() },
@@ -75,6 +87,41 @@ export class UsersController {
   ): Promise<HttpResponse<UserList>> {
     const list = await this.users.list(page, limit);
     return new HttpResponse(list, { headers: { 'X-Total-Count': list.total } });
+  }
+
+  // Cursor paging: @Paginate records which query field carries the cursor and
+  // where the response holds the next one, so the generated TanStack Query
+  // bindings get an infinite query (useUsersScanInfinite). Declared before
+  // `{id}` so Express doesn't route `/users/scan` to `get`.
+  // Like Redis SCAN, the last page carries the cursor '0' rather than null:
+  // `end: '0'` tells the generated paging to stop there instead of starting over.
+  @Get('scan')
+  @Summary('Scan users page by page (cursor paging, Redis-style end cursor)')
+  @Query(UserScanQuerySchema)
+  @Returns(200, UserScanPageSchema)
+  @Paginate({ param: 'cursor', next: 'cursor', end: '0' })
+  public async scan(
+    @QueryParam('cursor') cursor: string | undefined,
+    @QueryParam('count') count: number | undefined,
+  ): Promise<UserScanPage> {
+    return this.users.scanRedisStyle(cursor, count ?? 10);
+  }
+
+  // A read-only POST: the filter travels in a body, but nothing changes, so
+  // @ReadOnly lets generated clients cache it as a query instead of a mutation.
+  // It also pages, with the cursor in the body.
+  @Post('search')
+  @Summary('Search users by text (read-only POST, cursor paging)')
+  @ReadOnly()
+  @Body(UserSearchSchema)
+  @Returns(200, UserPageSchema)
+  @Paginate({ param: 'cursor', next: 'nextCursor' })
+  public async search(
+    @BodyParam('text') text: string,
+    @BodyParam('cursor') cursor: string | undefined,
+    @BodyParam('count') count: number | undefined,
+  ): Promise<UserPage> {
+    return this.users.scan(cursor, count ?? 10, text);
   }
 
   @Get('{id}')

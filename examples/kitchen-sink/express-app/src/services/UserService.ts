@@ -1,5 +1,12 @@
 import createError from 'http-errors';
-import type { CreateUser, UpdateUser, User, UserList } from '@kitchen-sink/schemas';
+import type {
+  CreateUser,
+  UpdateUser,
+  User,
+  UserList,
+  UserPage,
+  UserScanPage,
+} from '@kitchen-sink/schemas';
 
 /**
  * A fake in-memory store. A real app would inject a database client here — the
@@ -19,6 +26,25 @@ export class UserService {
       limit,
       total: all.length,
     };
+  }
+
+  /**
+   * One page of users from an opaque cursor (here just the start offset),
+   * optionally filtered by a substring of the username or email.
+   */
+  public async scan(cursor: string | undefined, count: number, text?: string): Promise<UserPage> {
+    const all = [...this.users.values()].filter(
+      (u) => text === undefined || u.username.includes(text) || u.email.includes(text),
+    );
+    const start = cursor === undefined ? 0 : Number(cursor);
+    const end = start + count;
+    return { items: all.slice(start, end), nextCursor: end < all.length ? String(end) : null };
+  }
+
+  /** A Redis-style scan: the cursor is '0' on the last page (and for the first). */
+  public async scanRedisStyle(cursor: string | undefined, count: number): Promise<UserScanPage> {
+    const page = await this.scan(cursor === '0' ? undefined : cursor, count);
+    return { items: page.items, cursor: page.nextCursor ?? '0' };
   }
 
   public async findById(id: string): Promise<User | undefined> {

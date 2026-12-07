@@ -24,6 +24,8 @@ export {
   Description,
   OperationId,
   Deprecated,
+  ReadOnly,
+  Paginate,
   Example,
 } from './decorators.js';
 export type {
@@ -31,6 +33,7 @@ export type {
   ReturnsFileOptions,
   ReturnsProblemOptions,
   SseOptions,
+  PaginateOptions,
 } from './decorators.js';
 export { applyDecorators } from './apply-decorators.js';
 export { SseEvent } from './sse.js';
@@ -87,6 +90,8 @@ export type {
   FileResponseDecl,
   HttpMethod,
   ParamMetadata,
+  PaginateEndValue,
+  PaginateMetadata,
   ParamSource,
   ResponseMetadata,
   RouteMetadata,
@@ -144,4 +149,6 @@ export type {
   CovenixContract,
 } from './contract.js';
 export { generateTypeScriptClient } from './generator/contract-client.js';
+export { generateReactQueryClient } from './generator/react-query.js';
+export type { GenerateReactQueryOptions } from './generator/react-query.js';
 export type { GenerateClientOptions, ClientValidation } from './generator/contract-client.js';

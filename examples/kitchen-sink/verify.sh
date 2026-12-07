@@ -4,6 +4,7 @@
 #   1. builds covenix + installs the example workspace
 #   2. boots the Express server and exercises endpoints with curl
 #   3. checks the instance and static swagger generators produce identical output
+#   4. checks the generated client + TanStack Query bindings (snapshot, tsc, live)
 #
 # Usage: bash verify.sh   (optionally PORT=4000 bash verify.sh)
 set -euo pipefail
@@ -320,7 +321,42 @@ else
     fail=1
   fi
 fi
-rm -f "$GEN_CLIENT" # generated artifact — not committed (see .gitignore)
+# The TanStack Query bindings (generateReactQueryClient): text-identical to their
+# snapshot, type-check standalone against the base client and @tanstack/react-query
+# (and so does the consumer code in verify-hooks.ts, whose @ts-expect-error lines
+# prove the error typing), and work through a real QueryClient + React render.
+GEN_HOOKS="$APP_DIR/src/api.hooks.gen.ts"
+npm --prefix "$APP_DIR" run --silent hooks -- "$GEN_HOOKS" >/dev/null
+if [ "${UPDATE_SNAPSHOTS:-}" = "1" ]; then
+  cp "$GEN_HOOKS" "$SNAP/api.hooks.gen.ts"
+  echo "    ↻ updated snapshot api.hooks.gen.ts"
+else
+  if diff -q "$SNAP/api.hooks.gen.ts" "$GEN_HOOKS" >/dev/null; then
+    echo "    ✓ hooks: output matches __snapshots__/api.hooks.gen.ts"
+  else
+    echo "    ✗ hooks: output differs from __snapshots__/api.hooks.gen.ts (run UPDATE_SNAPSHOTS=1 bash verify.sh)"
+    fail=1
+  fi
+  for file in "$GEN_HOOKS" "$APP_DIR/src/verify-hooks.ts"; do
+    if node "$ROOT/node_modules/typescript/bin/tsc" --noEmit --ignoreConfig --strict --exactOptionalPropertyTypes --erasableSyntaxOnly \
+      --target es2022 --module nodenext --moduleResolution nodenext --lib es2022,dom --types node \
+      "$file" 2>"$TMP/hooks-tsc.log"; then
+      echo "    ✓ hooks: $(basename "$file") type-checks standalone under strict mode"
+    else
+      echo "    ✗ hooks: $(basename "$file") has type errors"
+      sed -n '1,20p' "$TMP/hooks-tsc.log"
+      fail=1
+    fi
+  done
+  if npm --prefix "$APP_DIR" run --silent verify:hooks -- "$BASE" >"$TMP/hooks-run.log" 2>&1; then
+    sed 's/^/    /' "$TMP/hooks-run.log"
+  else
+    echo "    ✗ hooks: exercising the bindings against the server failed"
+    sed -n '1,30p' "$TMP/hooks-run.log"
+    fail=1
+  fi
+fi
+rm -f "$GEN_HOOKS" "$GEN_CLIENT" # generated artifacts — not committed (see .gitignore)
 
 # The validating client variant (`--validate`): imports zod, parses requests and
 # responses against regenerated schemas. Same checks as the base client plus a

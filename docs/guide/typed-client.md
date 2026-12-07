@@ -128,11 +128,19 @@ import { CovenixClientError } from './api.gen';
 try {
   const user = await api.users.get({ params: { id } }); // user: User
 } catch (err) {
-  if (err instanceof CovenixClientError && err.status === 404) {
-    err.body; // ^? the 404 schema from the contract
+  if (err instanceof CovenixClientError) {
+    err.status; // number
+    err.body; // unknown
   }
 }
 ```
+
+The [TanStack Query bindings](/guide/react-query#typed-errors) type the thrown
+error per operation: `CovenixClientError` takes a map of the declared error
+statuses, and `error.is(404)` narrows `body` to that status's schema.
+
+Every method also accepts an `AbortSignal` (`api.users.get({ params, signal })`),
+which is passed through to `fetch`.
 
 When you want to handle every status without `try/catch`, call `.raw()` — it
 returns a **status-discriminated union** of `{ status, body, headers }` and never
@@ -242,8 +250,9 @@ Being honest about the edges:
   current Vite templates. It uses only erasable syntax, so Node's built-in type
   stripping can import the `.ts` file directly, e.g. from tests. Optional fields
   are typed `field?: T | undefined`, matching zod's types.
-- **No React Query / framework hooks** — but the contract is open for a generator
-  that emits them ([#28](https://github.com/joeferner/covenix/issues/28)).
+- **TanStack Query hooks are a separate file.** `generateReactQueryClient(contract)`
+  emits query keys, option factories and hooks that import this client; see
+  [TanStack Query (React)](/guide/react-query).
 
 For non-TS or external consumers, keep emitting the
 [OpenAPI document](/guide/swagger) and point any standard generator at it; the

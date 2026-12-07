@@ -38,6 +38,16 @@ export interface PaginationQueryInput {
   limit?: number | undefined;
 }
 
+export interface UserScanPage {
+  items: Array<User>;
+  cursor: string;
+}
+
+export interface UserPage {
+  items: Array<User>;
+  nextCursor: string | null;
+}
+
 /** An RFC 9457 Problem Details object. */
 export interface ProblemDetails {
   /** A URI identifying the problem type; `about:blank` means "see `title`". */
@@ -113,8 +123,13 @@ export interface ClientOptions {
   fetch?: typeof fetch | undefined;
 }
 
-/** Thrown by the default call form on a non-2xx response; carries the parsed body. */
-export class CovenixClientError extends Error {
+/**
+ * Thrown by the default call form on a non-2xx response; carries the parsed body.
+ * 'M' maps the error statuses an operation declares to their body types: narrow
+ * with 'is(status)', which also types 'body'. An undeclared status (e.g. a 500
+ * from a proxy) keeps 'status: number' and 'body: unknown'.
+ */
+export class CovenixClientError<M extends object = Record<number, unknown>> extends Error {
   readonly status: number;
   readonly body: unknown;
   readonly headers: Headers;
@@ -125,7 +140,22 @@ export class CovenixClientError extends Error {
     this.headers = headers;
     this.name = 'CovenixClientError';
   }
+  /** Whether the response has the given declared status; narrows 'body' to its declared type. */
+  is<S extends keyof M & number>(
+    status: S,
+  ): this is CovenixClientError<M> & { readonly status: S; readonly body: M[S] } {
+    return this.status === status;
+  }
 }
+
+/**
+ * Everything a call can reject with: a non-2xx 'CovenixClientError' (narrow with
+ * 'instanceof', then 'is(status)'), or a 'TypeError' from fetch when the network
+ * fails. 'M' is the operation's error-status map.
+ */
+export type ClientError<M extends object = Record<number, unknown>> =
+  | CovenixClientError<M>
+  | TypeError;
 
 interface OperationSpec {
   method: string;
@@ -140,6 +170,7 @@ interface RequestArgs {
   query?: Record<string, unknown> | undefined;
   body?: unknown;
   headers?: Record<string, string> | undefined;
+  signal?: AbortSignal | undefined;
 }
 
 interface RawResponse {
@@ -233,7 +264,9 @@ async function fetchRaw(
     }
   }
   if (spec.stream && !('accept' in headers)) headers['accept'] = 'text/event-stream';
-  return fetchFn(url, { method: spec.method.toUpperCase(), headers, body });
+  const init: RequestInit = { method: spec.method.toUpperCase(), headers, body };
+  if (args?.signal) init.signal = args.signal;
+  return fetchFn(url, init);
 }
 
 /** Reads a text/event-stream body, yielding each event's parsed data payload. */
@@ -306,19 +339,23 @@ async function requestRaw(
 export interface Client {
   health: {
     /** Liveness probe */
-    check: { (args?: { headers?: Record<string, string> | undefined }): Promise<Health>; raw(args?: { headers?: Record<string, string> | undefined }): Promise<{ status: 200; body: Health; headers: Headers }> };
+    check: { (args?: { headers?: Record<string, string> | undefined; signal?: AbortSignal | undefined }): Promise<Health>; raw(args?: { headers?: Record<string, string> | undefined; signal?: AbortSignal | undefined }): Promise<{ status: 200; body: Health; headers: Headers }> };
     /** Stream a few health pings (Server-Sent Events) */
-    events: { (args?: { headers?: Record<string, string> | undefined }): Promise<AsyncIterable<Health>>; raw(args?: { headers?: Record<string, string> | undefined }): Promise<{ status: 200; body: AsyncIterable<Health>; headers: Headers }> };
+    events: { (args?: { headers?: Record<string, string> | undefined; signal?: AbortSignal | undefined }): Promise<AsyncIterable<Health>>; raw(args?: { headers?: Record<string, string> | undefined; signal?: AbortSignal | undefined }): Promise<{ status: 200; body: AsyncIterable<Health>; headers: Headers }> };
     /** Plain-text ping, written straight to the Express response */
-    rawPing: { (args?: { headers?: Record<string, string> | undefined }): Promise<void>; raw(args?: { headers?: Record<string, string> | undefined }): Promise<{ status: number; body: unknown; headers: Headers }> };
+    rawPing: { (args?: { headers?: Record<string, string> | undefined; signal?: AbortSignal | undefined }): Promise<void>; raw(args?: { headers?: Record<string, string> | undefined; signal?: AbortSignal | undefined }): Promise<{ status: number; body: unknown; headers: Headers }> };
   };
   users: {
     /** List users (paginated) */
-    list: { (args?: { query?: PaginationQueryInput | undefined; headers?: Record<string, string> | undefined }): Promise<UserList>; raw(args?: { query?: PaginationQueryInput | undefined; headers?: Record<string, string> | undefined }): Promise<{ status: 200; body: UserList; headers: Headers }> };
+    list: { (args?: { query?: PaginationQueryInput | undefined; headers?: Record<string, string> | undefined; signal?: AbortSignal | undefined }): Promise<UserList>; raw(args?: { query?: PaginationQueryInput | undefined; headers?: Record<string, string> | undefined; signal?: AbortSignal | undefined }): Promise<{ status: 200; body: UserList; headers: Headers }> };
+    /** Scan users page by page (cursor paging, Redis-style end cursor) */
+    scan: { (args?: { query?: { cursor?: string | undefined; count?: number | undefined } | undefined; headers?: Record<string, string> | undefined; signal?: AbortSignal | undefined }): Promise<UserScanPage>; raw(args?: { query?: { cursor?: string | undefined; count?: number | undefined } | undefined; headers?: Record<string, string> | undefined; signal?: AbortSignal | undefined }): Promise<{ status: 200; body: UserScanPage; headers: Headers }> };
+    /** Search users by text (read-only POST, cursor paging) */
+    search: { (args: { body: { text: string; cursor?: string | undefined; count?: number | undefined }; headers?: Record<string, string> | undefined; signal?: AbortSignal | undefined }): Promise<UserPage>; raw(args: { body: { text: string; cursor?: string | undefined; count?: number | undefined }; headers?: Record<string, string> | undefined; signal?: AbortSignal | undefined }): Promise<{ status: 200; body: UserPage; headers: Headers }> };
     /** Fetch a single user by id */
-    get: { (args: { params: { id: string }; headers?: Record<string, string> | undefined }): Promise<User>; raw(args: { params: { id: string }; headers?: Record<string, string> | undefined }): Promise<{ status: 200; body: User; headers: Headers } | { status: 404; body: ProblemDetails; headers: Headers }> };
+    get: { (args: { params: { id: string }; headers?: Record<string, string> | undefined; signal?: AbortSignal | undefined }): Promise<User>; raw(args: { params: { id: string }; headers?: Record<string, string> | undefined; signal?: AbortSignal | undefined }): Promise<{ status: 200; body: User; headers: Headers } | { status: 404; body: ProblemDetails; headers: Headers }> };
     /** List users related to a given user (paginated) */
-    related: { (args: { params: { id: string }; query?: PaginationQueryInput | undefined; headers?: Record<string, string> | undefined }): Promise<UserList>; raw(args: { params: { id: string }; query?: PaginationQueryInput | undefined; headers?: Record<string, string> | undefined }): Promise<{ status: 200; body: UserList; headers: Headers } | { status: 404; body: ProblemDetails; headers: Headers }> };
+    related: { (args: { params: { id: string }; query?: PaginationQueryInput | undefined; headers?: Record<string, string> | undefined; signal?: AbortSignal | undefined }): Promise<UserList>; raw(args: { params: { id: string }; query?: PaginationQueryInput | undefined; headers?: Record<string, string> | undefined; signal?: AbortSignal | undefined }): Promise<{ status: 200; body: UserList; headers: Headers } | { status: 404; body: ProblemDetails; headers: Headers }> };
     /**
      * Avatar URL for a user (no method-level schema on this route)
      *
@@ -326,31 +363,31 @@ export interface Client {
      *
      * @deprecated
      */
-    getUserAvatarUrl: { (args?: { headers?: Record<string, string> | undefined }): Promise<{ url: string }>; raw(args?: { headers?: Record<string, string> | undefined }): Promise<{ status: 200; body: { url: string }; headers: Headers }> };
+    getUserAvatarUrl: { (args?: { headers?: Record<string, string> | undefined; signal?: AbortSignal | undefined }): Promise<{ url: string }>; raw(args?: { headers?: Record<string, string> | undefined; signal?: AbortSignal | undefined }): Promise<{ status: 200; body: { url: string }; headers: Headers }> };
     /** Download a user as a CSV file */
-    export: { (args: { params: { id: string }; headers?: Record<string, string> | undefined }): Promise<Blob>; raw(args: { params: { id: string }; headers?: Record<string, string> | undefined }): Promise<{ status: 200; body: Blob; headers: Headers } | { status: 404; body: ProblemDetails; headers: Headers }> };
+    export: { (args: { params: { id: string }; headers?: Record<string, string> | undefined; signal?: AbortSignal | undefined }): Promise<Blob>; raw(args: { params: { id: string }; headers?: Record<string, string> | undefined; signal?: AbortSignal | undefined }): Promise<{ status: 200; body: Blob; headers: Headers } | { status: 404; body: ProblemDetails; headers: Headers }> };
     /** Upload an avatar image for a user */
-    uploadAvatar: { (args: { params: { id: string }; body: { avatar: File | Blob; caption?: string | undefined }; headers?: Record<string, string> | undefined }): Promise<UploadResult>; raw(args: { params: { id: string }; body: { avatar: File | Blob; caption?: string | undefined }; headers?: Record<string, string> | undefined }): Promise<{ status: 200; body: UploadResult; headers: Headers } | { status: 404; body: ProblemDetails; headers: Headers }> };
+    uploadAvatar: { (args: { params: { id: string }; body: { avatar: File | Blob; caption?: string | undefined }; headers?: Record<string, string> | undefined; signal?: AbortSignal | undefined }): Promise<UploadResult>; raw(args: { params: { id: string }; body: { avatar: File | Blob; caption?: string | undefined }; headers?: Record<string, string> | undefined; signal?: AbortSignal | undefined }): Promise<{ status: 200; body: UploadResult; headers: Headers } | { status: 404; body: ProblemDetails; headers: Headers }> };
     /** Upload multiple photos for a user */
-    uploadPhotos: { (args: { params: { id: string }; body: { photos: Array<File | Blob> }; headers?: Record<string, string> | undefined }): Promise<{ uploaded: number }>; raw(args: { params: { id: string }; body: { photos: Array<File | Blob> }; headers?: Record<string, string> | undefined }): Promise<{ status: 200; body: { uploaded: number }; headers: Headers } | { status: 404; body: ProblemDetails; headers: Headers }> };
+    uploadPhotos: { (args: { params: { id: string }; body: { photos: Array<File | Blob> }; headers?: Record<string, string> | undefined; signal?: AbortSignal | undefined }): Promise<{ uploaded: number }>; raw(args: { params: { id: string }; body: { photos: Array<File | Blob> }; headers?: Record<string, string> | undefined; signal?: AbortSignal | undefined }): Promise<{ status: 200; body: { uploaded: number }; headers: Headers } | { status: 404; body: ProblemDetails; headers: Headers }> };
     /** Download a user avatar (supports HTTP Range) */
-    getAvatar: { (args: { params: { id: string }; headers?: Record<string, string> | undefined }): Promise<Blob>; raw(args: { params: { id: string }; headers?: Record<string, string> | undefined }): Promise<{ status: 200; body: Blob; headers: Headers } | { status: 404; body: ProblemDetails; headers: Headers }> };
+    getAvatar: { (args: { params: { id: string }; headers?: Record<string, string> | undefined; signal?: AbortSignal | undefined }): Promise<Blob>; raw(args: { params: { id: string }; headers?: Record<string, string> | undefined; signal?: AbortSignal | undefined }): Promise<{ status: 200; body: Blob; headers: Headers } | { status: 404; body: ProblemDetails; headers: Headers }> };
     /** Create a user */
-    create: { (args: { body: CreateUser; headers?: Record<string, string> | undefined }): Promise<User>; raw(args: { body: CreateUser; headers?: Record<string, string> | undefined }): Promise<{ status: 201; body: User; headers: Headers } | { status: 422; body: ProblemDetails; headers: Headers }> };
+    create: { (args: { body: CreateUser; headers?: Record<string, string> | undefined; signal?: AbortSignal | undefined }): Promise<User>; raw(args: { body: CreateUser; headers?: Record<string, string> | undefined; signal?: AbortSignal | undefined }): Promise<{ status: 201; body: User; headers: Headers } | { status: 422; body: ProblemDetails; headers: Headers }> };
     /** Replace a user */
-    replace: { (args: { params: { id: string }; body: CreateUser; headers?: Record<string, string> | undefined }): Promise<User>; raw(args: { params: { id: string }; body: CreateUser; headers?: Record<string, string> | undefined }): Promise<{ status: 200; body: User; headers: Headers } | { status: 404; body: ProblemDetails; headers: Headers }> };
+    replace: { (args: { params: { id: string }; body: CreateUser; headers?: Record<string, string> | undefined; signal?: AbortSignal | undefined }): Promise<User>; raw(args: { params: { id: string }; body: CreateUser; headers?: Record<string, string> | undefined; signal?: AbortSignal | undefined }): Promise<{ status: 200; body: User; headers: Headers } | { status: 404; body: ProblemDetails; headers: Headers }> };
     /** Partially update a user */
-    update: { (args: { params: { id: string }; body: UpdateUser; headers?: Record<string, string> | undefined }): Promise<User>; raw(args: { params: { id: string }; body: UpdateUser; headers?: Record<string, string> | undefined }): Promise<{ status: 200; body: User; headers: Headers } | { status: 404; body: ProblemDetails; headers: Headers }> };
+    update: { (args: { params: { id: string }; body: UpdateUser; headers?: Record<string, string> | undefined; signal?: AbortSignal | undefined }): Promise<User>; raw(args: { params: { id: string }; body: UpdateUser; headers?: Record<string, string> | undefined; signal?: AbortSignal | undefined }): Promise<{ status: 200; body: User; headers: Headers } | { status: 404; body: ProblemDetails; headers: Headers }> };
     /** Delete a user (admin only) */
-    remove: { (args: { params: { id: string }; headers?: Record<string, string> | undefined }): Promise<void>; raw(args: { params: { id: string }; headers?: Record<string, string> | undefined }): Promise<{ status: 204; body: void; headers: Headers } | { status: 401; body: ProblemDetails; headers: Headers } | { status: 403; body: ProblemDetails; headers: Headers } | { status: 404; body: ProblemDetails; headers: Headers }> };
+    remove: { (args: { params: { id: string }; headers?: Record<string, string> | undefined; signal?: AbortSignal | undefined }): Promise<void>; raw(args: { params: { id: string }; headers?: Record<string, string> | undefined; signal?: AbortSignal | undefined }): Promise<{ status: 204; body: void; headers: Headers } | { status: 401; body: ProblemDetails; headers: Headers } | { status: 403; body: ProblemDetails; headers: Headers } | { status: 404; body: ProblemDetails; headers: Headers }> };
   };
   auth: {
     /** Exchange credentials for a bearer token */
-    login: { (args: { body: Login; headers?: Record<string, string> | undefined }): Promise<Token>; raw(args: { body: Login; headers?: Record<string, string> | undefined }): Promise<{ status: 200; body: Token; headers: Headers } | { status: 401; body: ProblemDetails; headers: Headers }> };
+    login: { (args: { body: Login; headers?: Record<string, string> | undefined; signal?: AbortSignal | undefined }): Promise<Token>; raw(args: { body: Login; headers?: Record<string, string> | undefined; signal?: AbortSignal | undefined }): Promise<{ status: 200; body: Token; headers: Headers } | { status: 401; body: ProblemDetails; headers: Headers }> };
     /** Return the currently authenticated user */
-    me: { (args?: { headers?: Record<string, string> | undefined }): Promise<User>; raw(args?: { headers?: Record<string, string> | undefined }): Promise<{ status: 200; body: User; headers: Headers } | { status: 401; body: ProblemDetails; headers: Headers }> };
+    me: { (args?: { headers?: Record<string, string> | undefined; signal?: AbortSignal | undefined }): Promise<User>; raw(args?: { headers?: Record<string, string> | undefined; signal?: AbortSignal | undefined }): Promise<{ status: 200; body: User; headers: Headers } | { status: 401; body: ProblemDetails; headers: Headers }> };
     /** Report whether a session cookie is present */
-    session: { (args?: { headers?: Record<string, string> | undefined }): Promise<SessionResult>; raw(args?: { headers?: Record<string, string> | undefined }): Promise<{ status: 200; body: SessionResult; headers: Headers }> };
+    session: { (args?: { headers?: Record<string, string> | undefined; signal?: AbortSignal | undefined }): Promise<SessionResult>; raw(args?: { headers?: Record<string, string> | undefined; signal?: AbortSignal | undefined }): Promise<{ status: 200; body: SessionResult; headers: Headers }> };
   };
 }
 
@@ -367,6 +404,8 @@ export function createClient(options: ClientOptions): Client {
     },
     users: {
       list: method({ method: "get", path: "/v1/users" }),
+      scan: method({ method: "get", path: "/v1/users/scan" }),
+      search: method({ method: "post", path: "/v1/users/search" }),
       get: method({ method: "get", path: "/v1/users/{id}" }),
       related: method({ method: "get", path: "/v1/users/{id}/related" }),
       getUserAvatarUrl: method({ method: "get", path: "/v1/users/{id}/avatar" }),

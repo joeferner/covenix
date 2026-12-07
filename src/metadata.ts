@@ -71,6 +71,10 @@ export interface RouteMetadata {
   operationId?: string | undefined;
   /** Whether the operation is marked `@Deprecated`. */
   deprecated?: boolean | undefined;
+  /** `@ReadOnly()`: a non-GET operation that only reads (clients may cache it as a query). */
+  readOnly?: true | undefined;
+  /** `@Paginate()`: how the operation pages through results with a cursor. */
+  paginate?: PaginateMetadata | undefined;
   /** Example values (from `@Example`) for the request body and/or responses. */
   examples?: ExampleMetadata[] | undefined;
   /**
@@ -93,6 +97,21 @@ export interface RouteMetadata {
    */
   middleware?: RequestHandler[] | undefined;
 }
+
+/** How a cursor-paged operation pages (from `@Paginate`). */
+export interface PaginateMetadata {
+  /** The optional query (or body) field that carries the cursor. */
+  param: string;
+  /** Path into the success response body to the next page's cursor; absent when the client computes it. */
+  next?: string[] | undefined;
+  /** Values of `next` that mean "no more pages" (besides `null`/`undefined`), e.g. Redis SCAN's `'0'`. */
+  end?: PaginateEndValue[] | undefined;
+  /** Path into the success response body to a boolean that is `false` on the last page. */
+  more?: string[] | undefined;
+}
+
+/** A value of a `@Paginate` `next` cursor that marks the last page. */
+export type PaginateEndValue = string | number | boolean;
 
 /** A single `@Security` requirement: a scheme name and the scopes it requires. */
 export interface SecurityRequirement {
@@ -201,6 +220,8 @@ interface RouteEntry {
   description?: string;
   operationId?: string;
   deprecated?: boolean;
+  readOnly?: true;
+  paginate?: PaginateMetadata;
   examples?: ExampleMetadata[];
   security?: SecurityRequirement[];
   public?: true;
@@ -465,6 +486,16 @@ export function setOperationId(target: object, handlerName: string, id: string):
   routeEntry(target, handlerName).operationId = id;
 }
 
+/** Marks a handler's operation as read-only. Called by `@ReadOnly`. */
+export function setReadOnly(target: object, handlerName: string): void {
+  routeEntry(target, handlerName).readOnly = true;
+}
+
+/** Stores a handler's cursor pagination. Called by `@Paginate`. */
+export function setPaginate(target: object, handlerName: string, paginate: PaginateMetadata): void {
+  routeEntry(target, handlerName).paginate = paginate;
+}
+
 /** Marks a handler's operation as deprecated. Called by `@Deprecated`. */
 export function setDeprecated(target: object, handlerName: string): void {
   routeEntry(target, handlerName).deprecated = true;
@@ -660,6 +691,8 @@ export function getRoutes(target: object): RouteMetadata[] {
       description: entry.description,
       operationId: entry.operationId,
       deprecated: entry.deprecated,
+      readOnly: entry.readOnly,
+      paginate: entry.paginate,
       examples: entry.examples,
       ...routeSecurity(entry, controller),
       middleware: middleware.length > 0 ? middleware : undefined,
