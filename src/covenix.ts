@@ -39,6 +39,7 @@ import {
   type ContractOptions,
   type CovenixContract,
 } from './contract.js';
+import { wrapQueryArrays } from './query-arrays.js';
 
 /**
  * Per-request values the handler's injected parameters resolve from. Each source
@@ -192,7 +193,7 @@ function validate(route: RouteMetadata, req: Request): RequestValues {
     values.params = result.data as Record<string, unknown>;
   }
   if (route.query) {
-    const result = route.query.safeParse(req.query);
+    const result = route.query.safeParse(wrapQueryArrays(route.query, req.query));
     if (!result.success) {
       throw new ValidationError(400, result.error.issues);
     }

@@ -143,6 +143,10 @@ tree(@QueryParam(KeyTreeQuery) query: z.infer<typeof KeyTreeQuery>) {}
 Query, path, header and cookie values arrive as strings: use `z.coerce.number()`
 (or `z.coerce.boolean()`) for fields that aren't strings.
 
+A query field declared as `z.array(...)` accepts both `?tag=a&tag=b` and a single
+`?tag=a`, which covenix wraps as `['a']` before validating (the generated client
+sends arrays as repeated keys).
+
 | Decorator              | Injects                                                                                                       |
 | ---------------------- | ------------------------------------------------------------------------------------------------------------- |
 | `@Param('id')`         | One parsed path param; `@Param()` all of them; `@Param(schema)` all + declares `@Params` inline.              |
