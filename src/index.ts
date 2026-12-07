@@ -11,6 +11,7 @@ export {
   Headers,
   Cookies,
   Body,
+  Multipart,
   Returns,
   ReturnsFile,
   ReturnsProblem,

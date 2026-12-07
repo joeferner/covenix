@@ -337,13 +337,16 @@ function assembleMultipartBody(
   return body;
 }
 
+/** multer errors for content over a size limit: answered `413 Content Too Large`. */
+const MULTIPART_SIZE_ERRORS = new Set(['LIMIT_FILE_SIZE', 'LIMIT_FIELD_VALUE']);
+
 /**
- * Maps a multer error (oversized file, too many files, unexpected field) to a
- * `422` {@link ValidationError} so it travels the same pipeline as schema
- * failures.
+ * Maps a multer error to a {@link ValidationError} so it travels the same
+ * pipeline as schema failures: `413` for a file or field value over its size
+ * limit, `422` for the rest (too many files or fields, an unexpected field).
  */
 function multipartError(err: MulterError): ValidationError {
-  return new ValidationError(422, [
+  return new ValidationError(MULTIPART_SIZE_ERRORS.has(err.code) ? 413 : 422, [
     { code: 'custom', path: err.field ? [err.field] : [], message: err.message },
   ] as unknown as ValidationError['issues']);
 }
@@ -819,8 +822,6 @@ function mountMethodNotAllowed(router: IRouter, methodsByPath: Map<string, Set<s
  */
 export class Covenix {
   private readonly controllers: RegisteredController[] = [];
-  /** Lazily-built multer instance, shared across all multipart routes. */
-  private uploader: Multer | undefined;
 
   /**
    * @param options - Instance options, including the OpenAPI `info` block.
@@ -1023,6 +1024,11 @@ export class Covenix {
         // Fail fast on a structural annotation/schema mismatch (e.g. a
         // @BodyParam naming a field the @Body schema doesn't have).
         assertValidBodyParams(route.handlerName, route.body, getParams(proto, route.handlerName));
+        if (route.multipart && getMultipartFields(route.body).length === 0) {
+          throw new Error(
+            `covenix: @Multipart on "${route.handlerName}" has no effect: its @Body has no z.file() field`,
+          );
+        }
         const path = toExpressPath(prefix, route.path);
         const middlewares: RequestHandler[] = [];
         // Chain order: security → @Use → multipart → handler.
@@ -1038,7 +1044,7 @@ export class Covenix {
         // before the handler runs, so req.body/req.files are populated.
         const fileFields = getMultipartFields(route.body);
         if (fileFields.length > 0) {
-          middlewares.push(this.multipartMiddleware(fileFields));
+          middlewares.push(this.multipartMiddleware(fileFields, route.multipart));
         }
         router[route.method](path, ...middlewares, this.makeHandler(instance, proto, route));
         const methods = methodsByPath.get(path) ?? new Set<string>();
@@ -1110,31 +1116,65 @@ export class Covenix {
     throw error;
   }
 
-  /** The shared multer instance, built from `options.multipart` on first use. */
-  private getUploader(): Multer {
-    if (!this.uploader) {
-      const multipart = this.options.multipart ?? {};
-      // Default to in-memory storage so handlers get a File backed by the bytes,
-      // but only when the caller hasn't configured `storage` or `dest` (either of
-      // which selects multer's own storage) — otherwise pass options through.
-      this.uploader =
-        multipart.storage || multipart.dest
-          ? multer(multipart)
-          : multer({ ...multipart, storage: multer.memoryStorage() });
-    }
-    return this.uploader;
+  /**
+   * The multer instance for one multipart route. Its options are the instance's
+   * `multipart` option, then limits derived from the `@Body` schema, then the
+   * route's `@Multipart` options (`limits` merged key by key).
+   *
+   * The derived `fileSize` is the largest `z.file().max()` of the route's file
+   * fields, capped by the instance's `limits.fileSize`; it is only derived when
+   * every file field has one, since multer applies it to every file. Storage
+   * defaults to memory, so handlers get a File backed by the bytes, unless
+   * `storage` or `dest` (which selects multer's disk storage) is configured.
+   */
+  private uploaderFor(fileFields: MultipartFileField[], routeOptions: Options | undefined): Multer {
+    const base = this.options.multipart ?? {};
+    const route = routeOptions ?? {};
+    const sizes = fileFields.map((field) => field.maxSize);
+    // multer (busboy) stops a file once it reaches `fileSize`, so it only accepts
+    // files smaller than that; `z.file().max(n)` accepts `n` bytes, hence `+ 1`.
+    const schemaSize = sizes.every((size) => size !== undefined)
+      ? Math.max(...sizes) + 1
+      : undefined;
+    const baseSize = base.limits?.fileSize;
+    const derivedSize =
+      schemaSize !== undefined && baseSize !== undefined
+        ? Math.min(schemaSize, baseSize)
+        : (schemaSize ?? baseSize);
+    const options: Options = {
+      ...base,
+      ...route,
+      limits: {
+        ...base.limits,
+        ...(derivedSize !== undefined ? { fileSize: derivedSize } : {}),
+        ...route.limits,
+      },
+    };
+    return options.storage || options.dest
+      ? multer(options)
+      : multer({ ...options, storage: multer.memoryStorage() });
   }
 
   /**
    * Builds the middleware that parses a multipart request: multer populates
    * `req.body`/`req.files`, then each file is adapted to a web-standard `File`.
-   * multer's own errors (oversized, too many, unexpected field) become `422`s.
+   * multer's own errors become `413` (a size limit) or `422` (too many files, an
+   * unexpected field, …).
    */
-  private multipartMiddleware(fileFields: MultipartFileField[]): RequestHandler {
-    const upload = this.getUploader().fields(
-      fileFields.map((field) =>
-        field.multiple ? { name: field.name } : { name: field.name, maxCount: 1 },
-      ),
+  private multipartMiddleware(
+    fileFields: MultipartFileField[],
+    routeOptions: Options | undefined,
+  ): RequestHandler {
+    const upload = this.uploaderFor(fileFields, routeOptions).fields(
+      fileFields.map((field) => ({
+        name: field.name,
+        // A single file field takes one; an array field what its `.max(n)` allows.
+        ...(field.multiple
+          ? field.maxCount !== undefined
+            ? { maxCount: field.maxCount }
+            : {}
+          : { maxCount: 1 }),
+      })),
     );
     return (req, res, next) => {
       upload(req, res, (err: unknown) => {
