@@ -38,6 +38,13 @@ When a handler returns a `FileResponse`, covenix:
   piped),
 - and **skips JSON serialization and response validation** entirely.
 
+A `Readable` body is tied to the response. If the stream fails partway, the
+status and headers are already sent, so covenix aborts the response (the client
+sees the download fail rather than hang) and passes the error to `next(err)`,
+where your error middleware can log it. If the client goes away first, covenix
+destroys the stream, which releases its source (a file handle, a database
+cursor).
+
 A handler can still throw `http-errors` (or fail `@Params`/`@Query` validation)
 on the same route — those flow through the normal error pipeline, so a `404`
 declared with `@Returns` and a `200` file declared with `@ReturnsFile` coexist.
