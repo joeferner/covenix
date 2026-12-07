@@ -104,6 +104,13 @@ export interface CovenixOptions {
    * ```
    */
   defaultSecurity?: DefaultSecurity;
+  /**
+   * Whether OpenAPI and the contract document the responses security can
+   * produce: `401` on every route with security, and `403` where a requirement
+   * has scopes, as Problem Details. A route's own `@Returns` for that status
+   * wins. Defaults to `true`.
+   */
+  securityResponses?: boolean;
 }
 
 /** A controller handler method, called with the assembled argument list. */
@@ -969,6 +976,7 @@ export class Covenix {
     return generateOpenApiDocument(sources, this.options.info, {
       securitySchemes,
       defaultSecurity: this.options.defaultSecurity,
+      securityResponses: this.options.securityResponses,
       specVersion: options.specVersion,
       servers: this.options.servers,
       externalDocs: this.options.externalDocs,
@@ -990,6 +998,7 @@ export class Covenix {
     const sources = this.sources();
     return generateContractDocument(sources, this.options.info, {
       defaultSecurity: this.options.defaultSecurity,
+      securityResponses: this.options.securityResponses,
       ...options,
     });
   }

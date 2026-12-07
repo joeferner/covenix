@@ -1,6 +1,7 @@
 import type { Request } from 'express';
 import type { OpenAPIV3_1 } from 'openapi-types';
-import type { RouteMetadata, SecurityRequirement } from './metadata.js';
+import { PROBLEM_MEDIA_TYPE, ProblemDetailsSchema } from './errors.js';
+import type { ResponseMetadata, RouteMetadata, SecurityRequirement } from './metadata.js';
 
 /** An OpenAPI security scheme definition (the `components.securitySchemes` value). */
 export type SecuritySchemeObject = OpenAPIV3_1.SecuritySchemeObject;
@@ -104,6 +105,38 @@ export function effectiveSecurity(
     return { requirements, anonymous, source: 'default' };
   }
   return { requirements: [], anonymous, source: 'none' };
+}
+
+/**
+ * A route's responses for OpenAPI and the contract, with the responses its
+ * security can produce: `401` for every route with security (its own, its
+ * class's or the default, `@AllowAnonymous()` included, since a scheme may
+ * still reject a bad credential), and `403` when a requirement has scopes. Both
+ * are Problem Details, as `covenixErrorHandler` sends them. A status the route
+ * declares itself is kept as declared. `@Public()` routes get neither.
+ *
+ * @param enabled - `false` (the `securityResponses` option) returns the route's own responses.
+ */
+export function withSecurityResponses(
+  route: Pick<RouteMetadata, 'security' | 'public' | 'allowAnonymous' | 'responses'>,
+  defaults: DefaultSecurity | undefined,
+  enabled = true,
+): Record<number, ResponseMetadata> {
+  const { requirements } = effectiveSecurity(route, defaults);
+  if (!enabled || requirements.length === 0) {
+    return route.responses;
+  }
+  const problem = (description: string): ResponseMetadata => ({
+    schema: ProblemDetailsSchema,
+    mediaType: PROBLEM_MEDIA_TYPE,
+    description,
+  });
+  const responses = { ...route.responses };
+  responses[401] ??= problem('Missing or invalid credentials');
+  if (requirements.some((r) => r.scopes.length > 0)) {
+    responses[403] ??= problem('Insufficient scope');
+  }
+  return responses;
 }
 
 /** The OpenAPI options shared by every scheme builder. */

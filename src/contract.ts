@@ -1,6 +1,6 @@
 import { z, type ZodType } from 'zod';
 import { getPrefix, getRoutes, type ResponseMetadata, type RouteMetadata } from './metadata.js';
-import { effectiveSecurity, type DefaultSecurity } from './security.js';
+import { effectiveSecurity, withSecurityResponses, type DefaultSecurity } from './security.js';
 import { isMultipart } from './multipart.js';
 import { SchemaConverter } from './contract-convert.js';
 import {
@@ -294,6 +294,11 @@ export interface ContractOptions {
    * lists what applies to it, defaults included.
    */
   defaultSecurity?: DefaultSecurity | undefined;
+  /**
+   * Whether operations list the `401` (and, for scoped requirements, `403`)
+   * Problem Details responses their security can produce. Defaults to `true`.
+   */
+  securityResponses?: boolean | undefined;
 }
 
 /** An operation's security fields: what applies to the route, and whether anonymous may call it. */
@@ -331,10 +336,9 @@ export function generateContractDocument(
         method: route.method,
         path: contractPath(prefix, route.path),
         responses: Object.fromEntries(
-          Object.entries(route.responses).map(([status, decl]) => [
-            status,
-            contractResponse(decl, convert),
-          ]),
+          Object.entries(
+            withSecurityResponses(route, options.defaultSecurity, options.securityResponses),
+          ).map(([status, decl]) => [status, contractResponse(decl, convert)]),
         ),
         ...(route.tags && route.tags.length > 0 ? { tags: route.tags } : {}),
         ...(route.summary !== undefined ? { summary: route.summary } : {}),

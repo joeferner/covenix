@@ -3,7 +3,15 @@ import express from 'express';
 import request from 'supertest';
 import SwaggerParser from '@apidevtools/swagger-parser';
 import { z } from 'zod';
-import { AllowAnonymous, Get, Public, Returns, Route, Security } from './decorators.js';
+import {
+  AllowAnonymous,
+  Get,
+  Public,
+  Returns,
+  ReturnsProblem,
+  Route,
+  Security,
+} from './decorators.js';
 import { Principal } from './parameters.js';
 import { Covenix, type CovenixOptions } from './covenix.js';
 import { SecurityError } from './errors.js';
@@ -282,5 +290,97 @@ describe('defaultSecurity in OpenAPI and the contract', () => {
   it('accepts { scheme, scopes } entries', () => {
     const doc = api({ defaultSecurity: [{ scheme: 'key', scopes: ['read'] }, 'admin'] }).swagger();
     expect(doc.security).toEqual([{ key: ['read'] }, { admin: [] }]);
+  });
+});
+
+describe('documented 401/403 responses of secured routes (#87)', () => {
+  @Route('scoped')
+  class ScopedController {
+    @Get()
+    @Security('key', ['admin'])
+    @Returns(200, Who)
+    public scoped(): unknown {
+      return { user: null };
+    }
+
+    @Get('own')
+    @Security('key', ['admin'])
+    @ReturnsProblem(401, { description: 'Session expired' })
+    @Returns(200, Who)
+    public own(): unknown {
+      return { user: null };
+    }
+  }
+
+  const withScoped = (options: Partial<CovenixOptions> = {}): Covenix =>
+    api(options).register(new ScopedController());
+  const statuses = (doc: ReturnType<Covenix['swagger']>, path: string): string[] =>
+    Object.keys(doc.paths?.[path]?.get?.responses ?? {});
+
+  it('adds 401 to every route with security, default or own, @AllowAnonymous() included', async () => {
+    const doc = withScoped().swagger();
+    expect(statuses(doc, '/app/private')).toEqual(['200', '401']); // the default
+    expect(statuses(doc, '/app/admin')).toEqual(['200', '401']); // its own @Security
+    expect(statuses(doc, '/app/status')).toEqual(['200', '401']); // @AllowAnonymous()
+    expect(statuses(doc, '/app/health')).toEqual(['200']); // @Public()
+    expect(statuses(doc, '/open')).toEqual(['200']); // class-level @Public()
+    expect(doc.paths?.['/app/private']?.get?.responses?.['401']).toEqual({
+      description: 'Missing or invalid credentials',
+      content: {
+        'application/problem+json': { schema: { $ref: '#/components/schemas/ProblemDetails' } },
+      },
+    });
+    await expect(SwaggerParser.validate(structuredClone(doc))).resolves.toBeDefined();
+  });
+
+  it('adds 403 when a requirement has scopes', () => {
+    const doc = withScoped().swagger();
+    expect(statuses(doc, '/scoped')).toEqual(['200', '401', '403']);
+    expect(doc.paths?.['/scoped']?.get?.responses?.['403']).toMatchObject({
+      description: 'Insufficient scope',
+    });
+  });
+
+  it('keeps a status the route declares itself', () => {
+    const doc = withScoped().swagger();
+    expect(doc.paths?.['/scoped/own']?.get?.responses?.['401']).toMatchObject({
+      description: 'Session expired',
+    });
+  });
+
+  it('lists them in the contract too, so the client types the 401', () => {
+    const ops = Object.fromEntries(
+      withScoped()
+        .contract()
+        .operations.map((op) => [op.operationId, op]),
+    );
+    expect(Object.keys(ops['private']?.responses ?? {})).toEqual(['200', '401']);
+    expect(ops['private']?.responses['401']).toMatchObject({
+      mediaType: 'application/problem+json',
+    });
+    expect(Object.keys(ops['scoped']?.responses ?? {})).toEqual(['200', '401', '403']);
+    expect(Object.keys(ops['health']?.responses ?? {})).toEqual(['200']);
+  });
+
+  it('turns off with securityResponses: false, on the instance and in static generation', () => {
+    const off = withScoped({ securityResponses: false });
+    expect(statuses(off.swagger(), '/scoped')).toEqual(['200']);
+    expect(
+      Object.keys(off.contract().operations.find((op) => op.path === '/scoped')?.responses ?? {}),
+    ).toEqual(['200']);
+    const schemes = Object.fromEntries(Object.entries(security).map(([k, s]) => [k, s.scheme]));
+    expect(
+      statuses(
+        generateSwagger([ScopedController], info, {
+          securitySchemes: schemes,
+          securityResponses: false,
+        }),
+        '/scoped',
+      ),
+    ).toEqual(['200']);
+    expect(
+      generateContract([ScopedController], info, { securityResponses: false }).operations[0]
+        ?.responses,
+    ).not.toHaveProperty('401');
   });
 });
