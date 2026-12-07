@@ -336,7 +336,7 @@ list() { /* ... */ }
 
 [`applyDecorators(...decorators)`](/api/functions/applyDecorators) bundles several
 decorators into one, so your app can define its own, such as "requires a session
-and documents the `401`":
+and documents a custom `401` description":
 
 ```typescript
 import { applyDecorators, Returns, Security, Use } from 'covenix';

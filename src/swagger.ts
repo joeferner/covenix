@@ -7,6 +7,7 @@ import { collectDiscriminators, type DiscriminatorInfo } from './discriminator.j
 import {
   defaultRequirements,
   effectiveSecurity,
+  withSecurityResponses,
   type DefaultSecurity,
   type SecuritySchemes,
 } from './security.js';
@@ -36,6 +37,12 @@ export interface OpenApiOptions {
    * `defaultSecurity`; pass it explicitly to {@link generateSwagger}.
    */
   defaultSecurity?: DefaultSecurity | undefined;
+  /**
+   * Whether to document the `401` (and, for scoped requirements, `403`) Problem
+   * Details responses of routes with security. Defaults to `true`; the
+   * `Covenix` instance passes its `securityResponses`.
+   */
+  securityResponses?: boolean | undefined;
   /** OpenAPI spec version to emit. Defaults to `'3.1'`. */
   specVersion?: SpecVersion | undefined;
   /** `servers` array for the document (base URLs). */
@@ -359,6 +366,8 @@ class DocumentBuilder {
   private readonly inputNames = new Map<string, string>();
   /** The document's `defaultSecurity`, set by {@link DocumentBuilder.build}. */
   private defaultSecurity: DefaultSecurity | undefined;
+  /** The document's `securityResponses`, set by {@link DocumentBuilder.build}. */
+  private securityResponses = true;
 
   public build(
     sources: ControllerSource[],
@@ -367,6 +376,7 @@ class DocumentBuilder {
   ): OpenApiDocument {
     assertUniqueOperationIds(sources);
     this.defaultSecurity = options.defaultSecurity;
+    this.securityResponses = options.securityResponses ?? true;
     const paths: OpenAPIV3_1.PathsObject = {};
     for (const { prototype: proto, basePrefix, operationIdPrefix } of sources) {
       // The registration-time base path (e.g. `/v1`) sits in front of the
@@ -425,7 +435,12 @@ class DocumentBuilder {
       ...(route.cookies ? this.parameters(route.cookies, 'cookie') : []),
     ];
     const responses: Record<string, OpenAPIV3_1.ResponseObject> = {};
-    for (const [status, decl] of Object.entries(route.responses)) {
+    const routeResponses = withSecurityResponses(
+      route,
+      this.defaultSecurity,
+      this.securityResponses,
+    );
+    for (const [status, decl] of Object.entries(routeResponses)) {
       // A file response wins the description fallback; otherwise the @Returns one.
       const response: OpenAPIV3_1.ResponseObject = {
         description: decl.file?.description ?? decl.description ?? '',

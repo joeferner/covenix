@@ -156,13 +156,14 @@ class AdminController {
 }
 ```
 
-To reuse a security requirement together with the error responses it implies,
+You don't need to declare the `401` such a route can answer: covenix documents
+it for you (see [Documented error responses](#documented-error-responses)). To
+reuse a security requirement together with other responses or middleware,
 bundle them into your own decorator with
 [`applyDecorators`](/guide/route-handlers#composing-decorators):
 
 ```typescript
-export const Authenticated = () =>
-  applyDecorators(Security('bearerAuth'), Returns(401, ProblemDetailsSchema));
+export const Authenticated = () => applyDecorators(Security('bearerAuth'), ReturnsProblem(429));
 ```
 
 `@Authenticated()` then works on a controller class or a single route.
@@ -292,6 +293,37 @@ guarded operation gets a `security` requirement:
 }
 // components.securitySchemes.bearerAuth = { "type": "http", "scheme": "bearer" }
 ```
+
+### Documented error responses {#documented-error-responses}
+
+Every operation with security, whether its own `@Security`, its class's, or
+`defaultSecurity`, also documents a `401` response. So does an
+`@AllowAnonymous()` operation, since a scheme can still reject a bad
+credential. An operation whose requirement has scopes documents a `403` as
+well. Both are [Problem Details](/guide/validation#documenting-error-responses), the shape
+`covenixErrorHandler` sends, so the generated client's `.raw()` result has a
+`401` case too. `@Public()` operations get neither.
+
+```jsonc
+"/users/me": {
+  "get": {
+    "responses": {
+      "200": { /* ... */ },
+      "401": {
+        "description": "Missing or invalid credentials",
+        "content": {
+          "application/problem+json": { "schema": { "$ref": "#/components/schemas/ProblemDetails" } }
+        }
+      }
+    }
+  }
+}
+```
+
+A status the route declares itself wins, e.g.
+`@ReturnsProblem(401, { description: 'Session expired' })`. To document none of
+them, set `securityResponses: false` on the instance (or in the options of
+`generateSwagger()` and `generateContract()`).
 
 ### Static generation
 
