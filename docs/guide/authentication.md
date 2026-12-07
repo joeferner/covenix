@@ -70,6 +70,27 @@ security: {
 }
 ```
 
+### The credential, already extracted
+
+`bearer()` and `apiKey()` pass their handler a third argument: the credential
+covenix read from the request, or `undefined` when there is none. For `bearer()`
+it is the token without its `Bearer ` prefix; for `apiKey()` it is the key, read
+from the header, query parameter or cookie the scheme names. A cookie comes from
+`req.cookies` when a cookie parser ran, otherwise covenix parses the `Cookie`
+header itself.
+
+```typescript
+security: {
+  bearerAuth: bearer((_req, _scopes, token) => (token ? verifyJwt(token) : null)),
+  session: apiKey({ in: 'cookie', name: 'session' }, async (_req, _scopes, key) =>
+    key ? await sessions.lookup(key) : null,
+  ),
+}
+```
+
+The handler is called even when the credential is missing, so it decides what
+that means: usually `return null` for a `401`.
+
 For anything the builders don't cover, pass a raw `{ scheme, handler, challenge? }`
 — `scheme` is any OpenAPI [Security Scheme Object](https://spec.openapis.org/oas/v3.1.0#security-scheme-object),
 `challenge` its optional [`WWW-Authenticate`](#www-authenticate) challenge.
