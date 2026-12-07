@@ -1,4 +1,4 @@
-import type { ContractOperation, CovenixContract } from '../contract.js';
+import type { ContractOperation, CovenixContract, SchemaNode } from '../contract.js';
 import {
   clientName,
   groupOperations,
@@ -58,7 +58,7 @@ export function generateReactQueryClient(
     ...root.map((op) => ({ group: undefined, op })),
     ...groups.flatMap((g) => g.operations.map((op) => ({ group: g.key, op }))),
   ].filter(({ op }) => !isStreaming(op) && !isBinary(op));
-  const bound = all.map(({ group, op }) => new Binding(group, op));
+  const bound = all.map(({ group, op }) => new Binding(group, op, contract.schemas));
 
   const header =
     `/* tslint:disable */\n` +
@@ -245,6 +245,8 @@ class Binding {
   public constructor(
     public readonly group: string | undefined,
     public readonly op: ContractOperation,
+    /** The contract's named schemas, to resolve a named `@Query` (a `ref`). */
+    private readonly schemas: Record<string, SchemaNode>,
   ) {
     const name = clientName(op);
     this.path = group === undefined ? [name] : [group, name];
@@ -264,7 +266,7 @@ class Binding {
 
   /** `args` or `args?` for the operation's parameter list. */
   public get argsParam(): string {
-    return `args${isArgsOptional(this.op) ? '?' : ''}: ${this.Stem}Args`;
+    return `args${isArgsOptional(this.op, this.schemas) ? '?' : ''}: ${this.Stem}Args`;
   }
 
   /** The key factory entry under `queryKeys` (queries only). */
@@ -278,7 +280,7 @@ class Binding {
     const plain = `(${this.argsParam}) =>\n${indent}  ${keyOf('', `${Stem}Data`)}`;
     const infinite = `InfiniteData<${Stem}Data, ${Stem}Cursor | undefined>`;
     const value = this.op.paginate
-      ? `Object.assign(${plain}, {\n${indent}  infinite: (args${isArgsOptional(this.op) ? '?' : ''}: ${Stem}PageArgs) =>\n${indent}    ${keyOf(', "infinite"', infinite)},\n${indent}})`
+      ? `Object.assign(${plain}, {\n${indent}  infinite: (args${isArgsOptional(this.op, this.schemas) ? '?' : ''}: ${Stem}PageArgs) =>\n${indent}    ${keyOf(', "infinite"', infinite)},\n${indent}})`
       : plain;
     return `${jsdoc(indent, { summary: this.op.summary })}${indent}${propKey(name)}: ${value},`;
   }
@@ -341,7 +343,7 @@ class Binding {
     const where = paginate.in;
     const param = JSON.stringify(paginate.param);
     // The page args: the call args with the cursor field taken out of query/body.
-    const fieldRequired = where === 'body' || isQueryRequired(op);
+    const fieldRequired = where === 'body' || isQueryRequired(op, this.schemas);
     const slot = `NonNullable<${Stem}Args[${JSON.stringify(where)}]>`;
     const pageArgs =
       `export type ${Stem}PageArgs = Omit<${Stem}Args, ${JSON.stringify(where)}> & {\n` +
@@ -349,7 +351,7 @@ class Binding {
       `};`;
     const cursor = `export type ${Stem}Cursor = NonNullable<${slot}[${param}]>;`;
     const key = `ReturnType<typeof ${this.keyRef}.infinite>`;
-    const argsOptional = isArgsOptional(op);
+    const argsOptional = isArgsOptional(op, this.schemas);
     const fieldValue = `{ ...args${argsOptional ? '?' : ''}.${where}, [${param}]: pageParam }`;
     const pages = `InfiniteData<${Stem}Data, ${Stem}Cursor | undefined>`;
     const generics = `<${Stem}Data, ${Stem}Error, TData, ${key}, ${Stem}Cursor | undefined>`;
@@ -390,7 +392,7 @@ class Binding {
 
   private emitMutation(): string {
     const { Stem, stem } = this;
-    const optional = isArgsOptional(this.op);
+    const optional = isArgsOptional(this.op, this.schemas);
     const vars = optional ? `${Stem}Args | void` : `${Stem}Args`;
     const callArgs = optional ? `args as ${Stem}Args | undefined` : 'args';
     const opts = `MutationHookOptions<${Stem}Data, ${Stem}Error, ${vars}, TContext>`;

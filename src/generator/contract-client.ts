@@ -31,9 +31,14 @@ export interface GenerateClientOptions {
  * chiefly so `z.date()` renders as `Date` in a validating client and `string`
  * otherwise, and so input-side refs resolve to their `…Input` variant.
  */
-let GEN: { validate: ClientValidation; inputNames: Map<string, string> } = {
+let GEN: {
+  validate: ClientValidation;
+  inputNames: Map<string, string>;
+  schemas: Record<string, SchemaNode>;
+} = {
   validate: false,
   inputNames: new Map(),
+  schemas: {},
 };
 
 /**
@@ -69,7 +74,11 @@ export function generateTypeScriptClient(
   contract: CovenixContract,
   options: GenerateClientOptions = {},
 ): string {
-  GEN = { validate: options.validate ?? false, inputNames: inputTypeNames(contract) };
+  GEN = {
+    validate: options.validate ?? false,
+    inputNames: inputTypeNames(contract),
+    schemas: contract.schemas,
+  };
   const validate = GEN.validate === 'zod';
   const { root, groups } = groupOperations(contract.operations);
   const header =
@@ -434,7 +443,7 @@ function argsType(op: ContractOperation): { type: string; optional: boolean } {
     required = true;
   }
   if (op.query) {
-    const queryRequired = isQueryRequired(op);
+    const queryRequired = isQueryRequired(op, GEN.schemas);
     members.push(
       `query${queryRequired ? '' : '?'}: ${tsType(op.query, 'input')}${queryRequired ? '' : ' | undefined'}`,
     );
@@ -450,14 +459,40 @@ function argsType(op: ContractOperation): { type: string; optional: boolean } {
   return { type: `{ ${members.join('; ')} }`, optional: !required };
 }
 
-/** Whether a caller must send the operation's `query` (it has a required field). */
-export function isQueryRequired(op: ContractOperation): boolean {
-  return op.query?.kind === 'object' && hasRequiredProp(op.query);
+/**
+ * Whether a caller must send the operation's `query` (it has a required field).
+ * A named `@Query` schema is a `ref` to the contract's `schemas`, so refs are
+ * followed to the object they name.
+ */
+export function isQueryRequired(
+  op: ContractOperation,
+  schemas: Record<string, SchemaNode>,
+): boolean {
+  const query = op.query ? resolveRef(op.query, schemas) : undefined;
+  return query?.kind === 'object' && hasRequiredProp(query);
 }
 
 /** Whether a caller may omit the operation's `args` entirely (see {@link argsType}). */
-export function isArgsOptional(op: ContractOperation): boolean {
-  return !op.params && !op.body && !isQueryRequired(op);
+export function isArgsOptional(
+  op: ContractOperation,
+  schemas: Record<string, SchemaNode>,
+): boolean {
+  return !op.params && !op.body && !isQueryRequired(op, schemas);
+}
+
+/** Follows `ref` nodes to the schema they name (a dangling or cyclic ref resolves to itself). */
+function resolveRef(node: SchemaNode, schemas: Record<string, SchemaNode>): SchemaNode {
+  const seen = new Set<string>();
+  let current = node;
+  while (current.kind === 'ref' && !seen.has(current.id)) {
+    seen.add(current.id);
+    const target = schemas[current.id];
+    if (!target) {
+      break;
+    }
+    current = target;
+  }
+  return current;
 }
 
 /** Whether an object node has at least one property a caller must send. */
