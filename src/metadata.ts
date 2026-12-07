@@ -1,6 +1,7 @@
 import 'reflect-metadata';
 import type { ZodType } from 'zod';
 import type { Request, RequestHandler, Response } from 'express';
+import type { Options as MultipartOptions } from 'multer';
 
 /** HTTP methods covenix routes can be mapped to. */
 export type HttpMethod = 'get' | 'post' | 'put' | 'patch' | 'delete';
@@ -56,6 +57,8 @@ export interface RouteMetadata {
   cookies?: ZodType | undefined;
   /** `@Body` schema, if any. */
   body?: ZodType | undefined;
+  /** `@Multipart` options for a multipart route, if any. */
+  multipart?: MultipartOptions | undefined;
   /** Declared responses, keyed by status code. One entry per declared status. */
   responses: Record<number, ResponseMetadata>;
   /** Class-level `@Tags`, folded onto each route. */
@@ -184,6 +187,7 @@ interface RouteEntry {
   headers?: ZodType;
   cookies?: ZodType;
   body?: ZodType;
+  multipart?: MultipartOptions;
   responses?: Record<number, ResponseMetadata>;
   summary?: string;
   description?: string;
@@ -436,6 +440,15 @@ export function setDescription(target: object, handlerName: string, text: string
 }
 
 /** Stores the operation id for a handler. Called by `@OperationId`. */
+/** Stores a handler's multer options. Called by `@Multipart`. */
+export function setMultipartOptions(
+  target: object,
+  handlerName: string,
+  options: MultipartOptions,
+): void {
+  routeEntry(target, handlerName).multipart = options;
+}
+
 export function setOperationId(target: object, handlerName: string, id: string): void {
   routeEntry(target, handlerName).operationId = id;
 }
@@ -567,6 +580,7 @@ export function getRoutes(target: object): RouteMetadata[] {
       headers: entry.headers,
       cookies: entry.cookies,
       body: entry.body,
+      multipart: entry.multipart,
       // Class-level shared responses, with the route's own taking precedence per status.
       responses: { ...commonResponses, ...(entry.responses ?? {}) },
       tags,

@@ -10,6 +10,10 @@ export interface MultipartFileField {
   name: string;
   /** Whether the field accepts multiple files. */
   multiple: boolean;
+  /** The field's `z.file().max(bytes)`, if any: the largest file it accepts. */
+  maxSize?: number;
+  /** For a `z.array(z.file()).max(n)` field, `n`: the most files it accepts. */
+  maxCount?: number;
 }
 
 /**
@@ -24,6 +28,7 @@ interface ZodInternal {
       innerType?: ZodInternal;
       element?: ZodInternal;
       shape?: Record<string, ZodInternal>;
+      checks?: { _zod?: { def?: { check?: string; maximum?: unknown } } }[];
     };
   };
 }
@@ -52,15 +57,47 @@ function unwrap(node: ZodInternal | undefined): ZodInternal | undefined {
   return current;
 }
 
+/** The `maximum` of a schema's check of the given kind (`max_size`, `max_length`). */
+function checkMaximum(node: ZodInternal | undefined, check: string): number | undefined {
+  for (const c of node?._zod?.def?.checks ?? []) {
+    const def = c._zod?.def;
+    if (def?.check === check && typeof def.maximum === 'number') {
+      return def.maximum;
+    }
+  }
+  return undefined;
+}
+
+/** A file field, with its size and count limits when the schema declares them. */
+function fileField(
+  name: string,
+  multiple: boolean,
+  maxSize: number | undefined,
+  maxCount: number | undefined,
+): MultipartFileField {
+  return {
+    name,
+    multiple,
+    ...(maxSize !== undefined ? { maxSize } : {}),
+    ...(maxCount !== undefined ? { maxCount } : {}),
+  };
+}
+
 /** Classifies a single object property as a file field, or `undefined`. */
 function classify(name: string, node: ZodInternal | undefined): MultipartFileField | undefined {
   const base = unwrap(node);
   const type = base?._zod?.def?.type;
   if (type === 'file') {
-    return { name, multiple: false };
+    return fileField(name, false, checkMaximum(base, 'max_size'), undefined);
   }
-  if (type === 'array' && unwrap(base?._zod?.def?.element)?._zod?.def?.type === 'file') {
-    return { name, multiple: true };
+  const element = unwrap(base?._zod?.def?.element);
+  if (type === 'array' && element?._zod?.def?.type === 'file') {
+    return fileField(
+      name,
+      true,
+      checkMaximum(element, 'max_size'),
+      checkMaximum(base, 'max_length'),
+    );
   }
   return undefined;
 }

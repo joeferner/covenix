@@ -864,13 +864,13 @@ describe('multipart file uploads', () => {
     });
   });
 
-  it('returns 422 when a file exceeds the schema size limit', async () => {
+  it('returns 413 when a file exceeds the schema size limit (stopped while streaming)', async () => {
     const big = Buffer.alloc(2_000, 0x41);
     const res = await request(makeApp(new UploadController()))
       .post('/uploads/avatar')
       .attach('avatar', big, { filename: 'big.png', contentType: 'image/png' });
 
-    expect(res.status).toBe(422);
+    expect(res.status).toBe(413);
   });
 
   it('returns 422 when a file has a disallowed mime type', async () => {

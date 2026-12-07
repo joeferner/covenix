@@ -115,7 +115,9 @@ always receive clean data. See [Validation & Errors](/guide/validation).
 OpenAPI parameter (`in: path` / `query` / `header` / `cookie`); a property marked
 `.meta({ deprecated: true })` sets `deprecated` on that parameter. A `@Body`
 schema containing a `z.file()` field auto-detects the route as
-`multipart/form-data`. See [File uploads](/guide/file-uploads).
+`multipart/form-data`; a file over its `z.file().max()` answers `413`, and
+`@Multipart(options)` sets multer options for that route. See
+[File uploads](/guide/file-uploads).
 
 ::: tip Headers & cookies
 Header names are case-insensitive — Node lower-cases them, so `@Headers` schema

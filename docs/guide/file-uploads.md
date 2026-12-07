@@ -51,9 +51,10 @@ field, covenix switches the route to `multipart/form-data` and:
 - and injects the result: `@File(name)` gives a single `File`, `@Files(name)`
   gives `File[]`, and `@BodyParam(name)` gives a text field.
 
-A validation failure (oversized file, wrong mime type, missing required file,
-too many files) responds **`422`**, just like any other body failure — including
-multer's own limit errors.
+A validation failure (wrong mime type, missing required file, too many files)
+responds **`422`**, just like any other body failure. A file larger than its
+`z.file().max()` (or a multer size limit) responds **`413 Content Too Large`**,
+because it is refused while it streams in (see [limits](#per-route-limits)).
 
 ## Single vs. multiple files
 
@@ -102,19 +103,50 @@ const api = new Covenix({
     // backed lazily by the file on disk (it isn't read into memory until you
     // read the File).
     storage: multer.diskStorage({ destination: '/tmp/uploads' }),
-    // Reject oversized uploads *before* they're fully buffered. A per-field
-    // `z.file().max()` only runs once the bytes are in hand, so a global
-    // `fileSize` limit is the cheaper first line of defense.
+    // The default limits for every upload route, and the cap on the limits
+    // covenix derives from each route's schema (below).
     limits: { fileSize: 10 * 1024 * 1024 },
   },
 });
 ```
 
-::: tip
-With in-memory storage, `z.file().max()` runs only after the whole file has been
-buffered. For untrusted clients, set a multer `limits.fileSize` so the upload is
-rejected before it can fill memory.
-:::
+## Per-route limits
+
+Each upload route is limited by its own `@Body` schema, so an oversized file is
+refused while it streams in (`413`) rather than after it has been buffered:
+
+- **size**: multer's `limits.fileSize` is set from the largest `z.file().max()`
+  of the route's file fields, capped by the instance's `limits.fileSize`. It is
+  only derived when every file field has a `.max()`, since multer applies one
+  size to every file; the exact per-field `.max()` is still checked afterwards.
+- **count**: each `z.array(z.file()).max(n)` field accepts at most `n` files.
+
+So two routes with different limits need no extra configuration:
+
+```typescript
+@Post('import')
+@Body(z.object({ file: z.file().max(20_000_000) })) // CSV import: 20 MB
+importCsv(@File('file') file: File) {}
+
+@Post('avatar')
+@Body(z.object({ image: z.file().max(2_000_000) })) // avatar: 2 MB
+setAvatar(@File('image') image: File) {}
+```
+
+For anything else, `@Multipart(options)` sets multer options for one route, on
+top of the instance's `multipart` option. Its options win over the derived
+limits, and `limits` merge key by key:
+
+```typescript
+@Post('import')
+@Multipart({ limits: { fileSize: 20_000_000, fields: 5 } })
+@Body(z.object({ file: z.file(), note: z.string().optional() }))
+importCsv(@File('file') file: File) {}
+```
+
+A `fileSize` you set yourself (on the instance or with `@Multipart`) keeps
+multer's meaning: a file must be smaller than it. `@Multipart` on a route whose
+`@Body` has no `z.file()` field throws when the routes are mounted.
 
 ## OpenAPI
 

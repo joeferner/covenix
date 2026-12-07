@@ -1,5 +1,6 @@
 import type { ZodObject, ZodType } from 'zod';
 import type { RequestHandler } from 'express';
+import type { Options as MultipartOptions } from 'multer';
 import {
   addExample,
   addFileResponse,
@@ -16,6 +17,7 @@ import {
   setDescription,
   setHeadersSchema,
   setHttpMethod,
+  setMultipartOptions,
   setOperationId,
   setParamsSchema,
   setPrefix,
@@ -412,6 +414,33 @@ export function Summary(text: string): MethodDecorator {
 export function Description(text: string): MethodDecorator {
   return methodOnly('@Description()', (target, propertyKey) => {
     setDescription(target, String(propertyKey), text);
+  });
+}
+
+/**
+ * Sets multer options for this route's `multipart/form-data` parsing, on top of
+ * the instance's `multipart` option. Use it when one upload route needs its own
+ * limits or storage. Without it, covenix already limits each route by its
+ * `@Body` schema: `limits.fileSize` from the largest `z.file().max()` (capped by
+ * the instance's `limits.fileSize`), and each `z.array(z.file()).max(n)` field
+ * to `n` files. Options given here win over both, and `limits` merge key by key.
+ *
+ * Only for a route whose `@Body` has a `z.file()` field; anywhere else, mounting
+ * the routes throws.
+ *
+ * @param options - multer options, e.g. `{ limits: { fileSize: 20_000_000 } }`.
+ *
+ * @example
+ * ```ts
+ * @Post('import')
+ * @Multipart({ limits: { fileSize: 20_000_000, fields: 5 } })
+ * @Body(z.object({ file: z.file() }))
+ * import(@File('file') file: File) {}
+ * ```
+ */
+export function Multipart(options: MultipartOptions): MethodDecorator {
+  return methodOnly('@Multipart()', (target, propertyKey) => {
+    setMultipartOptions(target, String(propertyKey), options);
   });
 }
 
