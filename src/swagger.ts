@@ -11,7 +11,7 @@ import {
   type SecuritySchemes,
 } from './security.js';
 import { isJsonSchema, JSON_VALUE_ID } from './contract-convert.js';
-import { assertUniqueOperationIds, operationIdFor } from './operation-id.js';
+import { resolveOperationNames } from './operation-id.js';
 
 /**
  * OpenAPI specification version to emit. covenix produces **`'3.1'`** by default
@@ -365,19 +365,19 @@ class DocumentBuilder {
     info: OpenApiInfo,
     options: OpenApiOptions = {},
   ): OpenApiDocument {
-    assertUniqueOperationIds(sources);
+    const names = resolveOperationNames(sources);
     this.defaultSecurity = options.defaultSecurity;
     const paths: OpenAPIV3_1.PathsObject = {};
-    for (const { prototype: proto, basePrefix, operationIdPrefix } of sources) {
+    for (const [index, { prototype: proto, basePrefix }] of sources.entries()) {
       // The registration-time base path (e.g. `/v1`) sits in front of the
       // controller's own `@Route` prefix; the join collapses empty segments.
       const prefix = basePrefix ? `${basePrefix}/${getPrefix(proto)}` : getPrefix(proto);
-      for (const route of getRoutes(proto)) {
+      for (const [routeIndex, route] of getRoutes(proto).entries()) {
         const path = toOpenApiPath(prefix, route.path);
         const item: OpenAPIV3_1.PathItemObject = paths[path] ?? {};
         (item as Record<string, OpenAPIV3_1.OperationObject>)[route.method] = this.operation(
           route,
-          operationIdPrefix,
+          names[index]?.[routeIndex]?.operationId ?? '',
         );
         paths[path] = item;
       }
@@ -416,7 +416,7 @@ class DocumentBuilder {
     return document;
   }
 
-  private operation(route: RouteMetadata, operationIdPrefix?: string): OpenAPIV3_1.OperationObject {
+  private operation(route: RouteMetadata, operationId: string): OpenAPIV3_1.OperationObject {
     const examples = route.examples ?? [];
     const parameters: OpenAPIV3_1.ParameterObject[] = [
       ...(route.params ? this.parameters(route.params, 'path') : []),
@@ -470,9 +470,9 @@ class DocumentBuilder {
     if (route.description) {
       operation.description = route.description;
     }
-    // Defaults to the handler method name; @OperationId overrides; the mount's
-    // operationIdPrefix goes in front. Uniqueness is checked in build().
-    operation.operationId = operationIdFor(route, operationIdPrefix);
+    // Resolved in build(): the handler name or @OperationId, behind the mount's
+    // operationIdPrefix, and the tag group in front when that name is shared.
+    operation.operationId = operationId;
     if (route.deprecated) {
       operation.deprecated = true;
     }

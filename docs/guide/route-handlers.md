@@ -305,13 +305,31 @@ On the client side, dates depend on whether you generate a validating client:
 
 These enrich the OpenAPI operation and the generated client's JSDoc.
 
-| Decorator                  | Effect                                                                                     |
-| -------------------------- | ------------------------------------------------------------------------------------------ |
-| `@Summary(text)`           | Operation `summary`.                                                                       |
-| `@Description(text)`       | Operation `description`.                                                                   |
-| `@OperationId(id)`         | Operation `operationId` (defaults to the method name; must be unique, a duplicate throws). |
-| `@Deprecated()`            | Marks the operation deprecated.                                                            |
-| `@Example(value, status?)` | An example for the request body or a response status.                                      |
+| Decorator                  | Effect                                                                                   |
+| -------------------------- | ---------------------------------------------------------------------------------------- |
+| `@Summary(text)`           | Operation `summary`.                                                                     |
+| `@Description(text)`       | Operation `description`.                                                                 |
+| `@OperationId(id)`         | Operation `operationId` and client method name (defaults to the method name; see below). |
+| `@Deprecated()`            | Marks the operation deprecated.                                                          |
+| `@Example(value, status?)` | An example for the request body or a response status.                                    |
+
+### Operation names
+
+An operation's name is its `@OperationId`, or by default the handler's method
+name, behind the mount's `operationIdPrefix` if any (see
+[Versioning](/guide/versioning)). The generated client uses it as the method
+name within the operation's first `@Tags` group, so two controllers tagged
+`Users` and `Tags` can both have a `list()`: `api.users.list()` and
+`api.tags.list()`.
+
+OpenAPI needs operationIds that are unique across the whole document, so a name
+used in more than one tag group gets the group in front (`users_list`,
+`tags_list`) in the OpenAPI document. A name used only once is the operationId
+as is.
+
+A duplicate name within one tag group, or among untagged operations, throws when
+the controller is registered, because the client would lose one of the
+operations. Rename a handler or set `@OperationId('...')`.
 
 ## Security & middleware
 
