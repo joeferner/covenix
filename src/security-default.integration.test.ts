@@ -15,7 +15,14 @@ import {
 import { Principal } from './parameters.js';
 import { Covenix, type CovenixOptions } from './covenix.js';
 import { SecurityError } from './errors.js';
-import { apiKey, bearer, type SecurityConfig } from './security.js';
+import {
+  apiKey,
+  basic,
+  bearer,
+  oauth2,
+  securityResponseDescriptions,
+  type SecurityConfig,
+} from './security.js';
 import { generateSwagger } from './swagger.js';
 import { generateContract } from './contract.js';
 
@@ -382,5 +389,135 @@ describe('documented 401/403 responses of secured routes (#87)', () => {
       generateContract([ScopedController], info, { securityResponses: false }).operations[0]
         ?.responses,
     ).not.toHaveProperty('401');
+  });
+});
+
+describe('scheme descriptions of the documented 401/403 (#91)', () => {
+  const described: SecurityConfig = {
+    session: bearer(() => null, {
+      unauthorizedDescription: 'Missing, invalid or expired session token',
+      insufficientScopeDescription: 'The session lacks a required role',
+    }),
+    // Same 401 text as session, none for 403.
+    sessionCookie: apiKey({ in: 'cookie', name: 's' }, () => null, {
+      unauthorizedDescription: 'Missing, invalid or expired session token',
+    }),
+    download: apiKey({ in: 'query', name: 'token' }, () => null, {
+      unauthorizedDescription: 'Missing or used single use token',
+    }),
+    plain: basic(() => null),
+  };
+
+  @Route('d')
+  class DescribedController {
+    @Get('default')
+    @Returns(200, Who)
+    public byDefault(): unknown {
+      return { user: null };
+    }
+
+    @Get('same')
+    @Security('session')
+    @Security('sessionCookie')
+    @Returns(200, Who)
+    public same(): unknown {
+      return { user: null };
+    }
+
+    @Get('differ')
+    @Security('session')
+    @Security('download')
+    @Returns(200, Who)
+    public differ(): unknown {
+      return { user: null };
+    }
+
+    @Get('partial')
+    @Security('session')
+    @Security('plain')
+    @Returns(200, Who)
+    public partial(): unknown {
+      return { user: null };
+    }
+
+    @Get('scoped')
+    @Security('session', ['admin'])
+    @Returns(200, Who)
+    public scoped(): unknown {
+      return { user: null };
+    }
+
+    @Get('scoped-mixed')
+    @Security('session', ['admin'])
+    @Security('sessionCookie', ['admin'])
+    @Returns(200, Who)
+    public scopedMixed(): unknown {
+      return { user: null };
+    }
+
+    @Get('own')
+    @ReturnsProblem(401, { description: 'Declared on the route' })
+    @Returns(200, Who)
+    public own(): unknown {
+      return { user: null };
+    }
+  }
+
+  const instance = (): Covenix =>
+    new Covenix({ info, security: described, defaultSecurity: ['session'] }).register(
+      new DescribedController(),
+    );
+  const description = (path: string, status: string): unknown => {
+    const responses = instance().swagger().paths?.[`/d/${path}`]?.get?.responses as
+      | Record<string, { description?: string }>
+      | undefined;
+    return responses?.[status]?.description;
+  };
+
+  it('uses the scheme’s text, including for routes covered by defaultSecurity', () => {
+    expect(description('default', '401')).toBe('Missing, invalid or expired session token');
+  });
+
+  it('uses the text alternatives share, and the generic one when they differ or one has none', () => {
+    expect(description('same', '401')).toBe('Missing, invalid or expired session token');
+    expect(description('differ', '401')).toBe('Missing or invalid credentials');
+    expect(description('partial', '401')).toBe('Missing or invalid credentials');
+  });
+
+  it('describes the 403 from the scoped requirements', () => {
+    expect(description('scoped', '403')).toBe('The session lacks a required role');
+    expect(description('scoped-mixed', '403')).toBe('Insufficient scope');
+  });
+
+  it('keeps a status the route declares itself', () => {
+    expect(description('own', '401')).toBe('Declared on the route');
+  });
+
+  it('static generation takes securityResponseDescriptions() and matches the instance', () => {
+    const schemes = Object.fromEntries(Object.entries(described).map(([k, s]) => [k, s.scheme]));
+    expect(
+      generateSwagger([DescribedController], info, {
+        defaultSecurity: ['session'],
+        securitySchemes: schemes,
+        securityResponseDescriptions: securityResponseDescriptions(described),
+      }),
+    ).toEqual(instance().swagger());
+  });
+
+  it('is accepted by every scheme builder and kept out of the OpenAPI scheme object', () => {
+    const texts = { unauthorizedDescription: 'u', insufficientScopeDescription: 'f' };
+    const schemes = [
+      bearer(() => null, texts),
+      basic(() => null, texts),
+      apiKey({ in: 'header', name: 'X' }, () => null, texts),
+      oauth2({ clientCredentials: { tokenUrl: 'https://x/token', scopes: {} } }, () => null, texts),
+    ];
+    for (const s of schemes) {
+      expect(s).toMatchObject(texts);
+      expect(s.scheme).not.toHaveProperty('unauthorizedDescription');
+    }
+    expect(securityResponseDescriptions({ a: schemes[0]!, plain: basic(() => null) })).toEqual({
+      a: { unauthorized: 'u', insufficientScope: 'f' },
+    });
   });
 });

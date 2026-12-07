@@ -320,9 +320,28 @@ well. Both are [Problem Details](/guide/validation#documenting-error-responses),
 }
 ```
 
+To describe the `401` of every route a scheme protects, give the scheme an
+`unauthorizedDescription`. Every builder takes it, along with an
+`insufficientScopeDescription` for the `403`:
+
+```typescript
+security: {
+  session: bearer(handler, {
+    unauthorizedDescription: 'Missing, invalid or expired session token',
+  }),
+},
+defaultSecurity: ['session'],
+```
+
+A route that accepts several schemes uses their text when they all give the
+same one. Otherwise it uses the generic `Missing or invalid credentials` (or
+`Insufficient scope`). For static generation, pass
+`securityResponseDescriptions(security)` to `generateSwagger()`.
+
 A status the route declares itself wins, e.g.
-`@ReturnsProblem(401, { description: 'Session expired' })`. To document none of
-them, set `securityResponses: false` on the instance (or in the options of
+`@ReturnsProblem(401, { description: 'Session expired' })`; use that for a
+route whose schemes need a combined text. To document none of them, set
+`securityResponses: false` on the instance (or in the options of
 `generateSwagger()` and `generateContract()`).
 
 ### Static generation

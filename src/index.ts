@@ -63,7 +63,7 @@ export {
   Res,
 } from './parameters.js';
 export type { ParamContext, ParamResolver } from './metadata.js';
-export { bearer, basic, apiKey, oauth2 } from './security.js';
+export { bearer, basic, apiKey, oauth2, securityResponseDescriptions } from './security.js';
 export type {
   BasicOptions,
   BearerOptions,
@@ -75,6 +75,8 @@ export type {
   SchemeOptions,
   SecurityConfig,
   SecurityHandler,
+  SecurityResponseDescription,
+  SecurityResponseDescriptions,
   SecurityScheme,
   SecuritySchemeObject,
   SecuritySchemes,

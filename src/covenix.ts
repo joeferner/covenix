@@ -29,6 +29,7 @@ import { mountDocs, type ServeDocsOptions } from './serve-docs.js';
 import {
   defaultRequirements,
   effectiveSecurity,
+  securityResponseDescriptions,
   type DefaultSecurity,
   type SecurityConfig,
 } from './security.js';
@@ -977,6 +978,7 @@ export class Covenix {
       securitySchemes,
       defaultSecurity: this.options.defaultSecurity,
       securityResponses: this.options.securityResponses,
+      securityResponseDescriptions: security ? securityResponseDescriptions(security) : undefined,
       specVersion: options.specVersion,
       servers: this.options.servers,
       externalDocs: this.options.externalDocs,
