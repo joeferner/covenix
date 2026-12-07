@@ -20,10 +20,12 @@ import {
   setMultipartOptions,
   setAllowAnonymous,
   setOperationId,
+  setPaginate,
   setParamsSchema,
   setPrefix,
   setPublic,
   setQuerySchema,
+  setReadOnly,
   setSummary,
   setTags,
   type HttpMethod,
@@ -523,6 +525,73 @@ export function OperationId(id: string): MethodDecorator {
 export function Deprecated(): MethodDecorator {
   return methodOnly('@Deprecated()', (target, propertyKey) => {
     setDeprecated(target, String(propertyKey));
+  });
+}
+
+/**
+ * Marks a non-GET operation as **read-only**: it reads data and changes nothing,
+ * like a search that takes its filter in a request body. It doesn't change how
+ * the server runs the route; the contract records it so a generated client can
+ * treat the operation as a cacheable query (e.g. a TanStack `useQuery` hook
+ * instead of `useMutation`). GET operations are read-only already.
+ *
+ * @example
+ * ```ts
+ * @Post('search')
+ * @ReadOnly()
+ * @Body(SearchSchema)
+ * @Returns(200, ResultsSchema)
+ * search() {}
+ * ```
+ */
+export function ReadOnly(): MethodDecorator {
+  return methodOnly('@ReadOnly()', (target, propertyKey) => {
+    setReadOnly(target, String(propertyKey));
+  });
+}
+
+/** Options for {@link Paginate}. */
+export interface PaginateOptions {
+  /**
+   * The request field that carries the cursor: an **optional** property of the
+   * `@Query` schema (or, for a read-only POST without that query field, of the
+   * `@Body` schema). The first page is fetched without it.
+   */
+  param: string;
+  /**
+   * Where the next page's cursor is in the success response body: a property
+   * name, a dot path (`'page.next'`), or an array of property names. A missing,
+   * `null` or `undefined` value means there are no more pages.
+   */
+  next: string | string[];
+}
+
+/**
+ * Marks the operation as **cursor-paged**. The contract records which request
+ * field carries the cursor and where the response holds the next one, so a
+ * generated client can page through results (e.g. TanStack `useInfiniteQuery`).
+ * A paged non-GET operation counts as read-only. Generating the contract throws
+ * if `param` isn't an optional field of the query (or body) schema, or `next`
+ * isn't a field of the success response schema.
+ *
+ * @param options - The cursor field and the response path of the next cursor.
+ *
+ * @example
+ * ```ts
+ * @Get('scan')
+ * @Query(z.object({ cursor: z.string().optional(), count: z.number().optional() }))
+ * @Returns(200, z.object({ items: z.array(Key), nextCursor: z.string().nullable() }))
+ * @Paginate({ param: 'cursor', next: 'nextCursor' })
+ * scan() {}
+ * ```
+ */
+export function Paginate(options: PaginateOptions): MethodDecorator {
+  const next = Array.isArray(options.next) ? options.next : options.next.split('.');
+  if (options.param === '' || next.length === 0 || next.some((segment) => segment === '')) {
+    throw new Error('covenix: @Paginate() needs a non-empty param and next path');
+  }
+  return methodOnly('@Paginate()', (target, propertyKey) => {
+    setPaginate(target, String(propertyKey), { param: options.param, next: [...next] });
   });
 }
 

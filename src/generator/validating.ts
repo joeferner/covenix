@@ -200,8 +200,13 @@ export interface ClientOptions {
   fetch?: typeof fetch | undefined;
 }
 
-/** Thrown by the default call form on a non-2xx response; carries the parsed body. */
-export class CovenixClientError extends Error {
+/**
+ * Thrown by the default call form on a non-2xx response; carries the parsed body.
+ * 'M' maps the error statuses an operation declares to their body types: narrow
+ * with 'is(status)', which also types 'body'. An undeclared status (e.g. a 500
+ * from a proxy) keeps 'status: number' and 'body: unknown'.
+ */
+export class CovenixClientError<M extends object = Record<number, unknown>> extends Error {
   readonly status: number;
   readonly body: unknown;
   readonly headers: Headers;
@@ -211,6 +216,12 @@ export class CovenixClientError extends Error {
     this.body = body;
     this.headers = headers;
     this.name = 'CovenixClientError';
+  }
+  /** Whether the response has the given declared status; narrows 'body' to its declared type. */
+  is<S extends keyof M & number>(
+    status: S,
+  ): this is CovenixClientError<M> & { readonly status: S; readonly body: M[S] } {
+    return this.status === status;
   }
 }
 
@@ -226,6 +237,17 @@ export class CovenixClientValidationError extends Error {
     this.name = 'CovenixClientValidationError';
   }
 }
+
+/**
+ * Everything a call can reject with: a non-2xx 'CovenixClientError' (narrow with
+ * 'instanceof', then 'is(status)'), or a 'TypeError' from fetch when the network
+ * fails, or a 'CovenixClientValidationError' when a request or response
+ * fails its schema. 'M' is the operation's error-status map.
+ */
+export type ClientError<M extends object = Record<number, unknown>> =
+  | CovenixClientError<M>
+  | TypeError
+  | CovenixClientValidationError;
 
 interface OperationSpec {
   method: string;
@@ -244,6 +266,7 @@ interface RequestArgs {
   query?: Record<string, unknown> | undefined;
   body?: unknown;
   headers?: Record<string, string> | undefined;
+  signal?: AbortSignal | undefined;
 }
 
 interface RawResponse {
@@ -348,7 +371,9 @@ async function fetchRaw(
     }
   }
   if (spec.stream && !('accept' in headers)) headers['accept'] = 'text/event-stream';
-  return fetchFn(url, { method: spec.method.toUpperCase(), headers, body });
+  const init: RequestInit = { method: spec.method.toUpperCase(), headers, body };
+  if (args?.signal) init.signal = args.signal;
+  return fetchFn(url, init);
 }
 
 /** Reads a text/event-stream body, yielding each event's parsed data payload. */

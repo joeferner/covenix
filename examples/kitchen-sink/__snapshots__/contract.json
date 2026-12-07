@@ -83,6 +83,107 @@
       }
     },
     {
+      "operationId": "scan",
+      "method": "get",
+      "path": "/v1/users/scan",
+      "tags": [
+        "Users"
+      ],
+      "summary": "Scan users page by page (cursor paging)",
+      "paginate": {
+        "param": "cursor",
+        "in": "query",
+        "next": [
+          "nextCursor"
+        ]
+      },
+      "query": {
+        "kind": "object",
+        "properties": {
+          "cursor": {
+            "schema": {
+              "kind": "string"
+            },
+            "optional": true
+          },
+          "count": {
+            "schema": {
+              "kind": "number",
+              "int": true,
+              "minimum": 1,
+              "maximum": 100
+            },
+            "optional": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "responses": {
+        "200": {
+          "schema": {
+            "kind": "ref",
+            "id": "UserPage"
+          }
+        }
+      }
+    },
+    {
+      "operationId": "search",
+      "method": "post",
+      "path": "/v1/users/search",
+      "tags": [
+        "Users"
+      ],
+      "summary": "Search users by text (read-only POST, cursor paging)",
+      "readOnly": true,
+      "paginate": {
+        "param": "cursor",
+        "in": "body",
+        "next": [
+          "nextCursor"
+        ]
+      },
+      "body": {
+        "mediaType": "application/json",
+        "schema": {
+          "kind": "object",
+          "properties": {
+            "text": {
+              "schema": {
+                "kind": "string",
+                "minLength": 1
+              },
+              "description": "Substring matched against username and email."
+            },
+            "cursor": {
+              "schema": {
+                "kind": "string"
+              },
+              "optional": true
+            },
+            "count": {
+              "schema": {
+                "kind": "number",
+                "int": true,
+                "minimum": 1,
+                "maximum": 100
+              },
+              "optional": true
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "responses": {
+        "200": {
+          "schema": {
+            "kind": "ref",
+            "id": "UserPage"
+          }
+        }
+      }
+    },
+    {
       "operationId": "get",
       "method": "get",
       "path": "/v1/users/{id}",
@@ -780,6 +881,29 @@
             "maximum": 100
           },
           "default": 20
+        }
+      },
+      "additionalProperties": false
+    },
+    "UserPage": {
+      "kind": "object",
+      "properties": {
+        "items": {
+          "schema": {
+            "kind": "array",
+            "element": {
+              "kind": "ref",
+              "id": "User"
+            }
+          }
+        },
+        "nextCursor": {
+          "schema": {
+            "kind": "nullable",
+            "inner": {
+              "kind": "string"
+            }
+          }
         }
       },
       "additionalProperties": false

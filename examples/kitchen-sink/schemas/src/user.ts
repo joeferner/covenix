@@ -43,6 +43,30 @@ export const UserListSchema = z
   .meta({ id: 'UserList' });
 
 /**
+ * One page of a cursor scan. `nextCursor` is the opaque cursor for the next page,
+ * `null` on the last — what `@Paginate({ next: 'nextCursor' })` points at.
+ */
+export const UserPageSchema = z
+  .object({
+    items: z.array(UserSchema),
+    nextCursor: z.string().nullable(),
+  })
+  .meta({ id: 'UserPage' });
+
+/** Cursor-scan query: an optional opaque cursor (omitted for the first page). */
+export const UserScanQuerySchema = z.object({
+  cursor: z.string().optional(),
+  count: z.coerce.number().int().min(1).max(100).optional(),
+});
+
+/** A search request body — a read-only POST that also pages by cursor. */
+export const UserSearchSchema = z.object({
+  text: z.string().min(1).describe('Substring matched against username and email.'),
+  cursor: z.string().optional(),
+  count: z.number().int().min(1).max(100).optional(),
+});
+
+/**
  * A multipart/form-data upload. The `z.file()` field is what makes covenix treat
  * the body as `multipart/form-data` (auto-detected) and document it as a binary
  * part; the size/mime constraints come straight from the schema. Multipart form
@@ -72,3 +96,4 @@ export type CreateUser = z.infer<typeof CreateUserSchema>;
 export type UpdateUser = z.infer<typeof UpdateUserSchema>;
 export type UserList = z.infer<typeof UserListSchema>;
 export type UploadResult = z.infer<typeof UploadResultSchema>;
+export type UserPage = z.infer<typeof UserPageSchema>;

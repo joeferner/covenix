@@ -87,7 +87,7 @@ describe('generateTypeScriptClient — output', () => {
   it('emits a throwing call signature plus a .raw discriminated union', () => {
     // Default form returns the success body…
     expect(client).toContain(
-      '(args: { params: { id: string }; headers?: Record<string, string> | undefined }): Promise<User>;',
+      '(args: { params: { id: string }; headers?: Record<string, string> | undefined; signal?: AbortSignal | undefined }): Promise<User>;',
     );
     // …and .raw returns the per-status union, each arm exposing response headers.
     expect(client).toContain(
@@ -648,7 +648,7 @@ describe('generateTypeScriptClient — a schema used in both request and respons
 
   it('uses the input variant for the body and the output type for the response', () => {
     expect(source).toContain(
-      'echo: { (args: { body: KeyRefInput; headers?: Record<string, string> | undefined }): Promise<KeyRef>;',
+      'echo: { (args: { body: KeyRefInput; headers?: Record<string, string> | undefined; signal?: AbortSignal | undefined }): Promise<KeyRef>;',
     );
     expect(source).toContain('keyEncoding: Encoding;');
     expect(source).toContain('keyEncoding?: Encoding | undefined;');

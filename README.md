@@ -380,6 +380,13 @@ Operations are grouped by tag; methods return the success body and throw a typed
 File responses come back as `Blob` (with HTTP `Range`), SSE as an
 `AsyncIterable`. See [Typed Client](https://joeferner.github.io/covenix/guide/typed-client).
 
+For React apps, `generateReactQueryClient(contract)` writes a second file of
+**TanStack Query bindings** on top of the client: hierarchical query keys,
+`queryOptions`/`mutationOptions` factories, and hooks such as `useUsersGet` and
+`useUsersCreate`. Add `@ReadOnly()` to make a POST a query, and `@Paginate()` to get
+infinite queries over a cursor. See
+[TanStack Query (React)](https://joeferner.github.io/covenix/guide/react-query).
+
 ---
 
 ## Migrating

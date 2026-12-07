@@ -213,6 +213,21 @@ export const ContractOperationSchema = z.object({
   summary: z.string().optional(),
   description: z.string().optional(),
   deprecated: z.boolean().optional(),
+  /** `@ReadOnly()`: a non-GET operation that only reads, so clients may cache it as a query. */
+  readOnly: z.boolean().optional(),
+  /**
+   * `@Paginate()`: the operation is cursor-paged. `param` is the optional request
+   * field carrying the cursor (in the `query` or `body` object, per `in`); `next`
+   * is the property path in the success response body to the next page's cursor
+   * (absent or `null` there means no more pages).
+   */
+  paginate: z
+    .object({
+      param: z.string(),
+      in: z.enum(['query', 'body']),
+      next: z.array(z.string()).min(1),
+    })
+    .optional(),
   params: SchemaNodeSchema.optional(),
   query: SchemaNodeSchema.optional(),
   headers: SchemaNodeSchema.optional(),
@@ -319,6 +334,65 @@ function contractSecurity(
   };
 }
 
+/** A Zod schema's object shape, looking through optional/nullable/default/lazy wrappers. */
+function objectShape(schema: ZodType | undefined): Record<string, ZodType> | undefined {
+  let current: ZodType | undefined = schema;
+  for (let depth = 0; current && depth < 16; depth++) {
+    const def = current.def as unknown as {
+      type: string;
+      innerType?: ZodType;
+      getter?: () => ZodType;
+      shape?: Record<string, ZodType>;
+    };
+    if (def.type === 'object') {
+      return def.shape;
+    }
+    current =
+      def.type === 'lazy'
+        ? def.getter?.()
+        : def.type === 'optional' || def.type === 'nullable' || def.type === 'default'
+          ? def.innerType
+          : undefined;
+  }
+  return undefined;
+}
+
+/**
+ * Resolves and checks a route's `@Paginate` against its schemas: the cursor must
+ * be an optional field of the query (or else the body) object, and the `next`
+ * path must name fields of the first 2xx response's schema.
+ */
+function contractPaginate(
+  route: RouteMetadata,
+  operationId: string,
+): NonNullable<ContractOperation['paginate']> {
+  const { param, next } = route.paginate as NonNullable<RouteMetadata['paginate']>;
+  const fail = (why: string): never => {
+    throw new Error(`covenix: @Paginate() on ${operationId}: ${why}`);
+  };
+  const queryField = objectShape(route.query)?.[param];
+  const bodyField = objectShape(route.body)?.[param];
+  const where = queryField ? 'query' : bodyField ? 'body' : undefined;
+  const field = queryField ?? bodyField;
+  if (!where || !field) {
+    return fail(`param '${param}' is not a field of the @Query or @Body object schema`);
+  }
+  if (!field.safeParse(undefined).success) {
+    fail(`param '${param}' must be optional (the first page is fetched without a cursor)`);
+  }
+  const success = Object.entries(route.responses).find(
+    ([status, decl]) => Number(status) >= 200 && Number(status) < 300 && decl.schema,
+  )?.[1].schema;
+  let node: ZodType | undefined = success;
+  for (const segment of next) {
+    node = objectShape(node)?.[segment];
+    if (!node) {
+      fail(`next path '${next.join('.')}' is not a field of the success response schema`);
+    }
+  }
+  return { param, in: where, next };
+}
+
 /**
  * Assembles a {@link CovenixContract} from controller sources (prototype + optional
  * registration `basePrefix`). All operations share one {@link SchemaConverter}, so
@@ -358,6 +432,8 @@ export function generateContractDocument(
         ...(route.summary !== undefined ? { summary: route.summary } : {}),
         ...(route.description !== undefined ? { description: route.description } : {}),
         ...(route.deprecated ? { deprecated: true } : {}),
+        ...(route.readOnly && route.method !== 'get' ? { readOnly: true } : {}),
+        ...(route.paginate ? { paginate: contractPaginate(route, operationId) } : {}),
         ...(route.params ? { params: convert.toNode(route.params) } : {}),
         ...(route.query ? { query: convert.toNode(route.query) } : {}),
         ...(route.headers ? { headers: convert.toNode(route.headers) } : {}),
