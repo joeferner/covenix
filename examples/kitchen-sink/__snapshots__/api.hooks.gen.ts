@@ -76,11 +76,23 @@ type QueryHookOptions<TQueryFnData, TError, TData, TQueryKey extends QueryKey> =
   'queryKey' | 'queryFn'
 >;
 
-/** Options an infinite query hook accepts: anything but what the factory sets. */
+/**
+ * Options an infinite query hook accepts: anything but the key and fetcher the
+ * factory sets. `initialPageParam` and `getNextPageParam` override the generated
+ * paging, e.g. for a paging shape `@Paginate` can't describe.
+ */
 type InfiniteQueryHookOptions<TQueryFnData, TError, TData, TQueryKey extends QueryKey, TPageParam> = Omit<
   UseInfiniteQueryOptions<TQueryFnData, TError, TData, TQueryKey, TPageParam>,
   'queryKey' | 'queryFn' | 'initialPageParam' | 'getNextPageParam'
->;
+> &
+  Partial<
+    Pick<UseInfiniteQueryOptions<TQueryFnData, TError, TData, TQueryKey, TPageParam>, 'initialPageParam' | 'getNextPageParam'>
+  >;
+
+/** Infinite query options for an operation whose next cursor the app computes: `getNextPageParam` is required. */
+type InfiniteQueryHookOptionsWithNext<TQueryFnData, TError, TData, TQueryKey extends QueryKey, TPageParam> =
+  InfiniteQueryHookOptions<TQueryFnData, TError, TData, TQueryKey, TPageParam> &
+    Pick<UseInfiniteQueryOptions<TQueryFnData, TError, TData, TQueryKey, TPageParam>, 'getNextPageParam'>;
 
 /** Options a mutation hook accepts: anything but the key and mutator the factory sets. */
 type MutationHookOptions<TData, TError, TVariables, TContext> = Omit<
@@ -108,9 +120,12 @@ export const queryKeys = {
     /** Prefix of every `users` query key. */
     all: ["users"] as const,
     /** List users (paginated) */
-    list: (args?: UsersListArgs) =>
-      ["users", "list", keyArgs(args)] as const as DataTag<readonly ["users", "list", Record<string, unknown>], UsersListData, UsersListError>,
-    /** Scan users page by page (cursor paging) */
+    list: Object.assign((args?: UsersListArgs) =>
+      ["users", "list", keyArgs(args)] as const as DataTag<readonly ["users", "list", Record<string, unknown>], UsersListData, UsersListError>, {
+      infinite: (args?: UsersListPageArgs) =>
+        ["users", "list", keyArgs(args), "infinite"] as const as DataTag<readonly ["users", "list", Record<string, unknown>, "infinite"], InfiniteData<UsersListData, UsersListCursor | undefined>, UsersListError>,
+    }),
+    /** Scan users page by page (cursor paging, Redis-style end cursor) */
     scan: Object.assign((args?: UsersScanArgs) =>
       ["users", "scan", keyArgs(args)] as const as DataTag<readonly ["users", "scan", Record<string, unknown>], UsersScanData, UsersScanError>, {
       infinite: (args?: UsersScanPageArgs) =>
@@ -219,6 +234,32 @@ export function useUsersList<TData = UsersListData>(args?: UsersListArgs, option
   return useQuery(usersListQueryOptions(useCovenixClient(), args, options));
 }
 
+/** Call args of `users.list` without the cursor (the pages supply it). */
+export type UsersListPageArgs = Omit<UsersListArgs, "query"> & {
+  query?: Omit<NonNullable<UsersListArgs["query"]>, "page"> | undefined;
+};
+/** The cursor type of `users.list`. */
+export type UsersListCursor = NonNullable<NonNullable<UsersListArgs["query"]>["page"]>;
+
+/** List users (paginated) — infinite query options, paging by the cursor (for useInfiniteQuery, useSuspenseInfiniteQuery, prefetchInfiniteQuery, …); pass `getNextPageParam` (and `initialPageParam` if the first page needs one) to compute the next cursor. */
+export function usersListInfiniteQueryOptions<TData = InfiniteData<UsersListData, UsersListCursor | undefined>>(
+  client: Client,
+  args: UsersListPageArgs | undefined,
+  options: InfiniteQueryHookOptionsWithNext<UsersListData, UsersListError, TData, ReturnType<typeof queryKeys.users.list.infinite>, UsersListCursor | undefined>,
+) {
+  return infiniteQueryOptions<UsersListData, UsersListError, TData, ReturnType<typeof queryKeys.users.list.infinite>, UsersListCursor | undefined>({
+    initialPageParam: undefined,
+    ...options,
+    queryKey: queryKeys.users.list.infinite(args),
+    queryFn: ({ pageParam, signal }) => client.users.list({ ...args, query: { ...args?.query, ["page"]: pageParam }, signal } as UsersListArgs),
+  });
+}
+
+/** List users (paginated) — `useInfiniteQuery` hook. */
+export function useUsersListInfinite<TData = InfiniteData<UsersListData, UsersListCursor | undefined>>(args: UsersListPageArgs | undefined, options: InfiniteQueryHookOptionsWithNext<UsersListData, UsersListError, TData, ReturnType<typeof queryKeys.users.list.infinite>, UsersListCursor | undefined>) {
+  return useInfiniteQuery(usersListInfiniteQueryOptions(useCovenixClient(), args, options));
+}
+
 /** Call args of `users.scan` (the hooks supply `signal`). */
 export type UsersScanArgs = Omit<NonNullable<Parameters<Client["users"]["scan"]>[0]>, "signal">;
 /** Success body of `users.scan`. */
@@ -226,7 +267,7 @@ export type UsersScanData = Awaited<ReturnType<Client["users"]["scan"]>>;
 /** What `users.scan` can fail with; `is(status)` narrows to a declared error status. */
 export type UsersScanError = ClientError<ErrorStatuses<Awaited<ReturnType<Client["users"]["scan"]["raw"]>>>>;
 
-/** Scan users page by page (cursor paging) — query options (for useQuery, useSuspenseQuery, prefetchQuery, ensureQueryData, …); `options` adds e.g. `staleTime` or `select`. */
+/** Scan users page by page (cursor paging, Redis-style end cursor) — query options (for useQuery, useSuspenseQuery, prefetchQuery, ensureQueryData, …); `options` adds e.g. `staleTime` or `select`. */
 export function usersScanQueryOptions<TData = UsersScanData>(
   client: Client,
   args?: UsersScanArgs,
@@ -239,7 +280,7 @@ export function usersScanQueryOptions<TData = UsersScanData>(
   });
 }
 
-/** Scan users page by page (cursor paging) — `useQuery` hook. */
+/** Scan users page by page (cursor paging, Redis-style end cursor) — `useQuery` hook. */
 export function useUsersScan<TData = UsersScanData>(args?: UsersScanArgs, options?: QueryHookOptions<UsersScanData, UsersScanError, TData, ReturnType<typeof queryKeys.users.scan>>) {
   return useQuery(usersScanQueryOptions(useCovenixClient(), args, options));
 }
@@ -251,22 +292,25 @@ export type UsersScanPageArgs = Omit<UsersScanArgs, "query"> & {
 /** The cursor type of `users.scan`. */
 export type UsersScanCursor = NonNullable<NonNullable<UsersScanArgs["query"]>["cursor"]>;
 
-/** Scan users page by page (cursor paging) — infinite query options, paging by the cursor (for useInfiniteQuery, useSuspenseInfiniteQuery, prefetchInfiniteQuery, …). */
+/** Scan users page by page (cursor paging, Redis-style end cursor) — infinite query options, paging by the cursor (for useInfiniteQuery, useSuspenseInfiniteQuery, prefetchInfiniteQuery, …); `initialPageParam` / `getNextPageParam` in `options` override the generated paging. */
 export function usersScanInfiniteQueryOptions<TData = InfiniteData<UsersScanData, UsersScanCursor | undefined>>(
   client: Client,
   args?: UsersScanPageArgs,
   options?: InfiniteQueryHookOptions<UsersScanData, UsersScanError, TData, ReturnType<typeof queryKeys.users.scan.infinite>, UsersScanCursor | undefined>,
 ) {
   return infiniteQueryOptions<UsersScanData, UsersScanError, TData, ReturnType<typeof queryKeys.users.scan.infinite>, UsersScanCursor | undefined>({
+    initialPageParam: undefined,
+    getNextPageParam: (lastPage) => {
+      const next = lastPage.cursor;
+      return next === undefined || next === null || next === "0" ? undefined : next;
+    },
     ...options,
     queryKey: queryKeys.users.scan.infinite(args),
     queryFn: ({ pageParam, signal }) => client.users.scan({ ...args, query: { ...args?.query, ["cursor"]: pageParam }, signal } as UsersScanArgs),
-    initialPageParam: undefined,
-    getNextPageParam: (lastPage) => lastPage.nextCursor ?? undefined,
   });
 }
 
-/** Scan users page by page (cursor paging) — `useInfiniteQuery` hook. */
+/** Scan users page by page (cursor paging, Redis-style end cursor) — `useInfiniteQuery` hook. */
 export function useUsersScanInfinite<TData = InfiniteData<UsersScanData, UsersScanCursor | undefined>>(args?: UsersScanPageArgs, options?: InfiniteQueryHookOptions<UsersScanData, UsersScanError, TData, ReturnType<typeof queryKeys.users.scan.infinite>, UsersScanCursor | undefined>) {
   return useInfiniteQuery(usersScanInfiniteQueryOptions(useCovenixClient(), args, options));
 }
@@ -303,18 +347,18 @@ export type UsersSearchPageArgs = Omit<UsersSearchArgs, "body"> & {
 /** The cursor type of `users.search`. */
 export type UsersSearchCursor = NonNullable<NonNullable<UsersSearchArgs["body"]>["cursor"]>;
 
-/** Search users by text (read-only POST, cursor paging) — infinite query options, paging by the cursor (for useInfiniteQuery, useSuspenseInfiniteQuery, prefetchInfiniteQuery, …). */
+/** Search users by text (read-only POST, cursor paging) — infinite query options, paging by the cursor (for useInfiniteQuery, useSuspenseInfiniteQuery, prefetchInfiniteQuery, …); `initialPageParam` / `getNextPageParam` in `options` override the generated paging. */
 export function usersSearchInfiniteQueryOptions<TData = InfiniteData<UsersSearchData, UsersSearchCursor | undefined>>(
   client: Client,
   args: UsersSearchPageArgs,
   options?: InfiniteQueryHookOptions<UsersSearchData, UsersSearchError, TData, ReturnType<typeof queryKeys.users.search.infinite>, UsersSearchCursor | undefined>,
 ) {
   return infiniteQueryOptions<UsersSearchData, UsersSearchError, TData, ReturnType<typeof queryKeys.users.search.infinite>, UsersSearchCursor | undefined>({
+    initialPageParam: undefined,
+    getNextPageParam: (lastPage) => lastPage.nextCursor ?? undefined,
     ...options,
     queryKey: queryKeys.users.search.infinite(args),
     queryFn: ({ pageParam, signal }) => client.users.search({ ...args, body: { ...args.body, ["cursor"]: pageParam }, signal } as UsersSearchArgs),
-    initialPageParam: undefined,
-    getNextPageParam: (lastPage) => lastPage.nextCursor ?? undefined,
   });
 }
 

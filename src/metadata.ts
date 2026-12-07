@@ -102,9 +102,16 @@ export interface RouteMetadata {
 export interface PaginateMetadata {
   /** The optional query (or body) field that carries the cursor. */
   param: string;
-  /** Path into the success response body to the next page's cursor. */
-  next: string[];
+  /** Path into the success response body to the next page's cursor; absent when the client computes it. */
+  next?: string[] | undefined;
+  /** Values of `next` that mean "no more pages" (besides `null`/`undefined`), e.g. Redis SCAN's `'0'`. */
+  end?: PaginateEndValue[] | undefined;
+  /** Path into the success response body to a boolean that is `false` on the last page. */
+  more?: string[] | undefined;
 }
+
+/** A value of a `@Paginate` `next` cursor that marks the last page. */
+export type PaginateEndValue = string | number | boolean;
 
 /** A single `@Security` requirement: a scheme name and the scopes it requires. */
 export interface SecurityRequirement {

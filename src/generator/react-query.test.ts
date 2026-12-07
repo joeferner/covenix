@@ -48,6 +48,30 @@ class ItemsController {
     return null;
   }
 
+  @Get('sscan')
+  @Query(z.object({ cursor: z.string().optional() }))
+  @Returns(200, z.object({ items: z.array(Item), cursor: z.string() }))
+  @Paginate({ param: 'cursor', next: 'cursor', end: ['0', ''] })
+  public sscan(): unknown {
+    return null;
+  }
+
+  @Get('feed')
+  @Query(z.object({ after: z.string().optional() }))
+  @Returns(200, z.object({ items: z.array(Item), last: z.string(), hasMore: z.boolean() }))
+  @Paginate({ param: 'after', next: 'last', more: 'hasMore' })
+  public feed(): unknown {
+    return null;
+  }
+
+  @Get('offset')
+  @Query(z.object({ start: z.coerce.number().optional() }))
+  @Returns(200, z.object({ items: z.array(Item), total: z.number() }))
+  @Paginate({ param: 'start' })
+  public offset(): unknown {
+    return null;
+  }
+
   @Get('{id}')
   @Params(z.object({ id: z.string() }))
   @Returns(200, Item)
@@ -160,6 +184,55 @@ describe('contract — @ReadOnly and @Paginate', () => {
     );
   });
 
+  it('records end values, a more flag, and paging without next', () => {
+    expect(op('sscan')?.paginate).toEqual({
+      param: 'cursor',
+      in: 'query',
+      next: ['cursor'],
+      end: ['0', ''],
+    });
+    expect(op('feed')?.paginate).toMatchObject({ next: ['last'], more: ['hasMore'] });
+    expect(op('offset')?.paginate).toEqual({ param: 'start', in: 'query' });
+  });
+
+  const withResponse = (
+    response: z.ZodObject,
+    options: Parameters<typeof Paginate>[0],
+  ): (() => unknown) => {
+    @Route('p')
+    class C {
+      @Get()
+      @Query(z.object({ cursor: z.string().optional() }))
+      @Returns(200, response)
+      @Paginate(options)
+      public a(): unknown {
+        return null;
+      }
+    }
+    return () => generateContract([C]);
+  };
+
+  it('throws when an end value is not a valid next value', () => {
+    expect(
+      withResponse(z.object({ next: z.string() }), { param: 'cursor', next: 'next', end: 0 }),
+    ).toThrow(/end value 0 is not a valid value of next 'next'/);
+  });
+
+  it('throws when the more path is missing or not a boolean', () => {
+    const response = z.object({ next: z.string(), more: z.string() });
+    expect(withResponse(response, { param: 'cursor', next: 'next', more: 'nope' })).toThrow(
+      /more path 'nope' is not a field/,
+    );
+    expect(withResponse(response, { param: 'cursor', next: 'next', more: 'more' })).toThrow(
+      /must be a boolean field/,
+    );
+  });
+
+  it('rejects end or more without next at decoration time', () => {
+    expect(() => Paginate({ param: 'cursor', end: '0' })).toThrow(/need a next path/);
+    expect(() => Paginate({ param: 'cursor', more: 'hasMore' })).toThrow(/need a next path/);
+  });
+
   it('rejects an empty next path at decoration time', () => {
     expect(() => Paginate({ param: 'cursor', next: '' })).toThrow(/non-empty/);
   });
@@ -190,6 +263,32 @@ describe('generateReactQueryClient — output', () => {
     expect(hooks).toContain('export function useItemsSearchInfinite<');
     expect(hooks).not.toContain('itemsGetInfiniteQueryOptions');
     expect(hooks).toContain('getNextPageParam: (lastPage) => lastPage.meta?.next ?? undefined,');
+  });
+
+  it('stops paging at end values and when the more flag is not true', () => {
+    expect(hooks).toContain(
+      'return next === undefined || next === null || next === "0" || next === "" ? undefined : next;',
+    );
+    expect(hooks).toContain('if (lastPage.hasMore !== true) return undefined;');
+  });
+
+  it('applies options after the generated paging, so apps can override it', () => {
+    const body = hooks.slice(hooks.indexOf('export function itemsSscanInfiniteQueryOptions'));
+    const order = ['initialPageParam: undefined', 'getNextPageParam:', '...options', 'queryKey:'];
+    const at = order.map((text) => body.indexOf(text));
+    expect(at.every((i) => i >= 0)).toBe(true);
+    expect([...at].sort((a, b) => a - b)).toEqual(at);
+  });
+
+  it('requires getNextPageParam when @Paginate has no next', () => {
+    expect(hooks).toContain(
+      '  args: ItemsOffsetPageArgs | undefined,\n  options: InfiniteQueryHookOptionsWithNext<',
+    );
+    const body = hooks.slice(
+      hooks.indexOf('export function itemsOffsetInfiniteQueryOptions'),
+      hooks.indexOf('export function useItemsOffsetInfinite'),
+    );
+    expect(body).not.toContain('getNextPageParam:');
   });
 
   it('skips SSE and file-download operations', () => {
@@ -237,7 +336,7 @@ const STRICT_OPTIONS: ts.CompilerOptions = {
 /** Consumer code: compiles only if the bindings are typed as intended. */
 const CONSUMER = `import { QueryClient } from '@tanstack/react-query';
 import { createClient, CovenixClientError } from './api.gen.js';
-import { itemsGetQueryOptions, itemsScanInfiniteQueryOptions, queryKeys, type ItemsGetError } from './api.hooks.gen.js';
+import { itemsGetQueryOptions, itemsOffsetInfiniteQueryOptions, itemsScanInfiniteQueryOptions, itemsSscanInfiniteQueryOptions, queryKeys, type ItemsGetError } from './api.hooks.gen.js';
 
 const client = createClient({ baseUrl: 'http://x' });
 const qc = new QueryClient();
@@ -248,7 +347,19 @@ export async function run(): Promise<string> {
   const next: string | null = pages.pages[0]!.meta.next;
   // @ts-expect-error owner is required in the scan query
   itemsScanInfiniteQueryOptions(client, {});
-  return item.name + (cached?.name ?? '') + next;
+  const offset = await qc.fetchInfiniteQuery(
+    itemsOffsetInfiniteQueryOptions(client, undefined, {
+      initialPageParam: 0,
+      getNextPageParam: (last, all) => {
+        const seen = all.reduce((n, p) => n + p.items.length, 0);
+        return seen < last.total ? seen : undefined;
+      },
+    }),
+  );
+  // @ts-expect-error getNextPageParam is required without a next path
+  itemsOffsetInfiniteQueryOptions(client, undefined, {});
+  itemsSscanInfiniteQueryOptions(client, undefined, { getNextPageParam: () => undefined });
+  return item.name + (cached?.name ?? '') + next + offset.pages.length;
 }
 export function describeError(error: ItemsGetError): string {
   if (error instanceof CovenixClientError) {

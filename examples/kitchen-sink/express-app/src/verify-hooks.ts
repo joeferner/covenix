@@ -17,6 +17,7 @@ import {
   useUsersGet,
   usersCreateMutationOptions,
   usersGetQueryOptions,
+  usersListInfiniteQueryOptions,
   usersScanInfiniteQueryOptions,
   usersSearchInfiniteQueryOptions,
   usersSearchQueryOptions,
@@ -94,22 +95,64 @@ async function main(): Promise<void> {
   assert.equal(error.is(418), false);
   ok(`404 → CovenixClientError; error.is(404) types body as ProblemDetails ("${title}")`);
 
-  // Cursor paging (cursor in the query): walk every page with InfiniteQueryObserver.
+  // Cursor paging (cursor in the query), Redis-style: the last page's cursor is
+  // '0', which `end: '0'` turns into "no more pages" (not a restart from page 1).
+  // Capped, so a regression fails instead of looping forever.
   const scan = new InfiniteQueryObserver(
     queryClient,
     usersScanInfiniteQueryOptions(client, { query: { count: 2 } }),
   );
   await scan.refetch();
   let result = scan.getCurrentResult();
-  while (result.hasNextPage) {
+  while (result.hasNextPage && (result.data?.pages.length ?? 0) < 100) {
     result = await scan.fetchNextPage();
   }
   const pages = result.data?.pages ?? [];
   const scanned = pages.flatMap((p) => p.items);
-  assert.ok(pages.length >= 3, `expected ≥3 pages, got ${pages.length}`);
+  assert.equal(result.hasNextPage, false);
+  assert.equal(pages.at(-1)?.cursor, '0');
+  assert.equal(new Set(scanned.map((u) => u.id)).size, scanned.length, 'no page repeated');
   assert.ok(created.every((u) => scanned.some((s) => s.id === u.id)));
-  assert.equal(pages.at(-1)?.nextCursor, null);
-  ok(`usersScanInfiniteQueryOptions paged ${pages.length} pages by query cursor to the end`);
+  ok(`usersScanInfiniteQueryOptions paged ${pages.length} pages and stopped at the '0' end cursor`);
+
+  // Page-number paging: @Paginate({ param: 'page' }) has no `next`, so the app
+  // passes getNextPageParam (required) and initialPageParam.
+  const list = new InfiniteQueryObserver(
+    queryClient,
+    usersListInfiniteQueryOptions(
+      client,
+      { query: { limit: 2 } },
+      {
+        initialPageParam: 1,
+        getNextPageParam: (last) =>
+          last.page * last.limit < last.total ? last.page + 1 : undefined,
+      },
+    ),
+  );
+  await list.refetch();
+  let listed = list.getCurrentResult();
+  while (listed.hasNextPage && (listed.data?.pages.length ?? 0) < 100) {
+    listed = await list.fetchNextPage();
+  }
+  const listPages = listed.data?.pages ?? [];
+  assert.deepEqual(
+    listPages.map((p) => p.page),
+    listPages.map((_, i) => i + 1),
+  );
+  assert.equal(listPages.flatMap((p) => p.items).length, listPages[0]?.total);
+  ok(`usersListInfiniteQueryOptions paged ${listPages.length} pages with an app getNextPageParam`);
+
+  // The generated paging can be overridden: stop after the first page.
+  const firstOnly = await queryClient.fetchInfiniteQuery(
+    usersScanInfiniteQueryOptions(
+      client,
+      { query: { count: 1 } },
+      { getNextPageParam: () => undefined },
+    ),
+  );
+  assert.equal(firstOnly.pages.length, 1);
+  ok('getNextPageParam in options overrides the generated paging');
+  list.destroy();
 
   // Read-only POST: a query (not a mutation), paging with the cursor in the body.
   const hits = await queryClient.fetchQuery(

@@ -29,6 +29,7 @@ import {
   setSummary,
   setTags,
   type HttpMethod,
+  type PaginateEndValue,
 } from './metadata.js';
 import { classOnly, methodOnly } from './apply-decorators.js';
 import { PROBLEM_MEDIA_TYPE, ProblemDetailsSchema } from './errors.js';
@@ -561,9 +562,29 @@ export interface PaginateOptions {
   /**
    * Where the next page's cursor is in the success response body: a property
    * name, a dot path (`'page.next'`), or an array of property names. A missing,
-   * `null` or `undefined` value means there are no more pages.
+   * `null` or `undefined` value means there are no more pages (see also `end`
+   * and `more`). Omit it when the client has to compute the next cursor, e.g.
+   * offset paging (`start + items.length` while it is below `total`): the
+   * generated infinite query then requires a `getNextPageParam` option.
    */
-  next: string | string[];
+  next?: string | string[];
+  /**
+   * Values of `next` that also mean "no more pages", for APIs that end with a
+   * sentinel instead of `null`, e.g. `'0'` for Redis `SCAN`. Each must be a
+   * valid value of the `next` field. Needs `next`.
+   */
+  end?: PaginateEndValue | PaginateEndValue[];
+  /**
+   * A boolean in the success response body that says whether more pages follow
+   * (e.g. `'hasMore'`, `'pageInfo.hasNextPage'`): unless it is `true` there are
+   * no more pages, whatever `next` holds. Needs `next`.
+   */
+  more?: string | string[];
+}
+
+/** A property path given as a dot path or an array of names. */
+function toPath(path: string | string[]): string[] {
+  return Array.isArray(path) ? [...path] : path.split('.');
 }
 
 /**
@@ -571,27 +592,45 @@ export interface PaginateOptions {
  * field carries the cursor and where the response holds the next one, so a
  * generated client can page through results (e.g. TanStack `useInfiniteQuery`).
  * A paged non-GET operation counts as read-only. Generating the contract throws
- * if `param` isn't an optional field of the query (or body) schema, or `next`
- * isn't a field of the success response schema.
+ * if `param` isn't an optional field of the query (or body) schema, if `next`
+ * or `more` isn't a field of the success response schema, or if an `end` value
+ * isn't a valid `next` value.
  *
- * @param options - The cursor field and the response path of the next cursor.
+ * @param options - The cursor field, and how a response says where the next page starts.
  *
  * @example
  * ```ts
  * @Get('scan')
  * @Query(z.object({ cursor: z.string().optional(), count: z.number().optional() }))
- * @Returns(200, z.object({ items: z.array(Key), nextCursor: z.string().nullable() }))
- * @Paginate({ param: 'cursor', next: 'nextCursor' })
+ * @Returns(200, z.object({ items: z.array(Key), cursor: z.string() }))
+ * @Paginate({ param: 'cursor', next: 'cursor', end: '0' }) // Redis SCAN ends at '0'
  * scan() {}
  * ```
  */
 export function Paginate(options: PaginateOptions): MethodDecorator {
-  const next = Array.isArray(options.next) ? options.next : options.next.split('.');
-  if (options.param === '' || next.length === 0 || next.some((segment) => segment === '')) {
-    throw new Error('covenix: @Paginate() needs a non-empty param and next path');
+  const next = options.next === undefined ? undefined : toPath(options.next);
+  const more = options.more === undefined ? undefined : toPath(options.more);
+  const end =
+    options.end === undefined
+      ? undefined
+      : Array.isArray(options.end)
+        ? [...options.end]
+        : [options.end];
+  const emptyPath = (path: string[] | undefined): boolean =>
+    path !== undefined && (path.length === 0 || path.some((segment) => segment === ''));
+  if (options.param === '' || emptyPath(next) || emptyPath(more)) {
+    throw new Error('covenix: @Paginate() needs a non-empty param, and non-empty next/more paths');
+  }
+  if (!next && (end || more)) {
+    throw new Error('covenix: @Paginate() end and more need a next path');
   }
   return methodOnly('@Paginate()', (target, propertyKey) => {
-    setPaginate(target, String(propertyKey), { param: options.param, next: [...next] });
+    setPaginate(target, String(propertyKey), {
+      param: options.param,
+      ...(next ? { next } : {}),
+      ...(end ? { end } : {}),
+      ...(more ? { more } : {}),
+    });
   });
 }
 

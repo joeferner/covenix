@@ -53,6 +53,17 @@ export const UserPageSchema = z
   })
   .meta({ id: 'UserPage' });
 
+/**
+ * One page of a Redis-style scan: the cursor is `'0'` on the last page instead of
+ * `null`, which `@Paginate({ end: '0' })` declares.
+ */
+export const UserScanPageSchema = z
+  .object({
+    items: z.array(UserSchema),
+    cursor: z.string(),
+  })
+  .meta({ id: 'UserScanPage' });
+
 /** Cursor-scan query: an optional opaque cursor (omitted for the first page). */
 export const UserScanQuerySchema = z.object({
   cursor: z.string().optional(),
@@ -97,3 +108,4 @@ export type UpdateUser = z.infer<typeof UpdateUserSchema>;
 export type UserList = z.infer<typeof UserListSchema>;
 export type UploadResult = z.infer<typeof UploadResultSchema>;
 export type UserPage = z.infer<typeof UserPageSchema>;
+export type UserScanPage = z.infer<typeof UserScanPageSchema>;

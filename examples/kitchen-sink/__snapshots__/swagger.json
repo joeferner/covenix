@@ -196,7 +196,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/UserPage"
+                  "$ref": "#/components/schemas/UserScanPage"
                 }
               }
             }
@@ -205,7 +205,7 @@
         "tags": [
           "Users"
         ],
-        "summary": "Scan users page by page (cursor paging)",
+        "summary": "Scan users page by page (cursor paging, Redis-style end cursor)",
         "operationId": "scan",
         "parameters": [
           {
@@ -1048,6 +1048,25 @@
           "page",
           "limit",
           "total"
+        ],
+        "additionalProperties": false
+      },
+      "UserScanPage": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/User"
+            }
+          },
+          "cursor": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "items",
+          "cursor"
         ],
         "additionalProperties": false
       },

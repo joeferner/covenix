@@ -39,6 +39,11 @@ export interface PaginationQueryInput {
   limit?: number | undefined;
 }
 
+export interface UserScanPage {
+  items: Array<User>;
+  cursor: string;
+}
+
 export interface UserPage {
   items: Array<User>;
   nextCursor: string | null;
@@ -113,6 +118,7 @@ const Health$schema: z.ZodType<Health> = z.object({ status: z.literal("ok"), upt
 const User$schema: z.ZodType<User> = z.object({ id: z.string().uuid(), username: z.string().min(3).max(32), email: z.string().email(), role: z.enum(["admin","user"]).default("user"), createdAt: z.string(), lastSeenAt: z.coerce.date().optional() });
 const UserList$schema: z.ZodType<UserList> = z.object({ items: z.array(z.lazy(() => User$schema)), page: z.number().int(), limit: z.number().int(), total: z.number().int() });
 const PaginationQuery$schema: z.ZodType<PaginationQuery> = z.object({ page: z.number().int().min(1).default(1), limit: z.number().int().min(1).max(100).default(20) });
+const UserScanPage$schema: z.ZodType<UserScanPage> = z.object({ items: z.array(z.lazy(() => User$schema)), cursor: z.string() });
 const UserPage$schema: z.ZodType<UserPage> = z.object({ items: z.array(z.lazy(() => User$schema)), nextCursor: z.string().nullable() });
 const ProblemDetails$schema: z.ZodType<ProblemDetails> = z.object({ type: z.string(), title: z.string(), status: z.number().int(), detail: z.string().optional(), errors: z.array(z.object({ path: z.array(z.union([z.string(), z.number()])), message: z.string() })).optional() });
 const UploadResult$schema: z.ZodType<UploadResult> = z.object({ filename: z.string(), contentType: z.string(), size: z.number().int(), caption: z.string().optional() });
@@ -394,8 +400,8 @@ export interface Client {
   users: {
     /** List users (paginated) */
     list: { (args?: { query?: PaginationQueryInput | undefined; headers?: Record<string, string> | undefined; signal?: AbortSignal | undefined }): Promise<UserList>; raw(args?: { query?: PaginationQueryInput | undefined; headers?: Record<string, string> | undefined; signal?: AbortSignal | undefined }): Promise<{ status: 200; body: UserList; headers: Headers }> };
-    /** Scan users page by page (cursor paging) */
-    scan: { (args?: { query?: { cursor?: string | undefined; count?: number | undefined } | undefined; headers?: Record<string, string> | undefined; signal?: AbortSignal | undefined }): Promise<UserPage>; raw(args?: { query?: { cursor?: string | undefined; count?: number | undefined } | undefined; headers?: Record<string, string> | undefined; signal?: AbortSignal | undefined }): Promise<{ status: 200; body: UserPage; headers: Headers }> };
+    /** Scan users page by page (cursor paging, Redis-style end cursor) */
+    scan: { (args?: { query?: { cursor?: string | undefined; count?: number | undefined } | undefined; headers?: Record<string, string> | undefined; signal?: AbortSignal | undefined }): Promise<UserScanPage>; raw(args?: { query?: { cursor?: string | undefined; count?: number | undefined } | undefined; headers?: Record<string, string> | undefined; signal?: AbortSignal | undefined }): Promise<{ status: 200; body: UserScanPage; headers: Headers }> };
     /** Search users by text (read-only POST, cursor paging) */
     search: { (args: { body: { text: string; cursor?: string | undefined; count?: number | undefined }; headers?: Record<string, string> | undefined; signal?: AbortSignal | undefined }): Promise<UserPage>; raw(args: { body: { text: string; cursor?: string | undefined; count?: number | undefined }; headers?: Record<string, string> | undefined; signal?: AbortSignal | undefined }): Promise<{ status: 200; body: UserPage; headers: Headers }> };
     /** Fetch a single user by id */
@@ -450,7 +456,7 @@ export function createClient(options: ClientOptions): Client {
     },
     users: {
       list: method({ method: "get", path: "/v1/users", query: z.lazy(() => PaginationQuery$schema), responses: { 200: z.lazy(() => UserList$schema) } }),
-      scan: method({ method: "get", path: "/v1/users/scan", query: z.object({ cursor: z.string().optional(), count: z.number().int().min(1).max(100).optional() }), responses: { 200: z.lazy(() => UserPage$schema) } }),
+      scan: method({ method: "get", path: "/v1/users/scan", query: z.object({ cursor: z.string().optional(), count: z.number().int().min(1).max(100).optional() }), responses: { 200: z.lazy(() => UserScanPage$schema) } }),
       search: method({ method: "post", path: "/v1/users/search", body: z.object({ text: z.string().min(1), cursor: z.string().optional(), count: z.number().int().min(1).max(100).optional() }), responses: { 200: z.lazy(() => UserPage$schema) } }),
       get: method({ method: "get", path: "/v1/users/{id}", params: z.object({ id: z.string().uuid() }), responses: { 200: z.lazy(() => User$schema), 404: z.lazy(() => ProblemDetails$schema) } }),
       related: method({ method: "get", path: "/v1/users/{id}/related", params: z.object({ id: z.string().uuid() }), query: z.lazy(() => PaginationQuery$schema), responses: { 200: z.lazy(() => UserList$schema), 404: z.lazy(() => ProblemDetails$schema) } }),

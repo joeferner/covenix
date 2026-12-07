@@ -63,6 +63,10 @@
         "Users"
       ],
       "summary": "List users (paginated)",
+      "paginate": {
+        "param": "page",
+        "in": "query"
+      },
       "query": {
         "kind": "ref",
         "id": "PaginationQuery"
@@ -89,12 +93,15 @@
       "tags": [
         "Users"
       ],
-      "summary": "Scan users page by page (cursor paging)",
+      "summary": "Scan users page by page (cursor paging, Redis-style end cursor)",
       "paginate": {
         "param": "cursor",
         "in": "query",
         "next": [
-          "nextCursor"
+          "cursor"
+        ],
+        "end": [
+          "0"
         ]
       },
       "query": {
@@ -122,7 +129,7 @@
         "200": {
           "schema": {
             "kind": "ref",
-            "id": "UserPage"
+            "id": "UserScanPage"
           }
         }
       }
@@ -881,6 +888,26 @@
             "maximum": 100
           },
           "default": 20
+        }
+      },
+      "additionalProperties": false
+    },
+    "UserScanPage": {
+      "kind": "object",
+      "properties": {
+        "items": {
+          "schema": {
+            "kind": "array",
+            "element": {
+              "kind": "ref",
+              "id": "User"
+            }
+          }
+        },
+        "cursor": {
+          "schema": {
+            "kind": "string"
+          }
         }
       },
       "additionalProperties": false

@@ -38,6 +38,11 @@ export interface PaginationQueryInput {
   limit?: number | undefined;
 }
 
+export interface UserScanPage {
+  items: Array<User>;
+  cursor: string;
+}
+
 export interface UserPage {
   items: Array<User>;
   nextCursor: string | null;
@@ -343,8 +348,8 @@ export interface Client {
   users: {
     /** List users (paginated) */
     list: { (args?: { query?: PaginationQueryInput | undefined; headers?: Record<string, string> | undefined; signal?: AbortSignal | undefined }): Promise<UserList>; raw(args?: { query?: PaginationQueryInput | undefined; headers?: Record<string, string> | undefined; signal?: AbortSignal | undefined }): Promise<{ status: 200; body: UserList; headers: Headers }> };
-    /** Scan users page by page (cursor paging) */
-    scan: { (args?: { query?: { cursor?: string | undefined; count?: number | undefined } | undefined; headers?: Record<string, string> | undefined; signal?: AbortSignal | undefined }): Promise<UserPage>; raw(args?: { query?: { cursor?: string | undefined; count?: number | undefined } | undefined; headers?: Record<string, string> | undefined; signal?: AbortSignal | undefined }): Promise<{ status: 200; body: UserPage; headers: Headers }> };
+    /** Scan users page by page (cursor paging, Redis-style end cursor) */
+    scan: { (args?: { query?: { cursor?: string | undefined; count?: number | undefined } | undefined; headers?: Record<string, string> | undefined; signal?: AbortSignal | undefined }): Promise<UserScanPage>; raw(args?: { query?: { cursor?: string | undefined; count?: number | undefined } | undefined; headers?: Record<string, string> | undefined; signal?: AbortSignal | undefined }): Promise<{ status: 200; body: UserScanPage; headers: Headers }> };
     /** Search users by text (read-only POST, cursor paging) */
     search: { (args: { body: { text: string; cursor?: string | undefined; count?: number | undefined }; headers?: Record<string, string> | undefined; signal?: AbortSignal | undefined }): Promise<UserPage>; raw(args: { body: { text: string; cursor?: string | undefined; count?: number | undefined }; headers?: Record<string, string> | undefined; signal?: AbortSignal | undefined }): Promise<{ status: 200; body: UserPage; headers: Headers }> };
     /** Fetch a single user by id */

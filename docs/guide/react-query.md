@@ -195,5 +195,50 @@ const users = data?.pages.flatMap((page) => page.items);
 share a cache entry with the single-page query. The group prefix still invalidates
 both. A paged non-GET operation is a query even without `@ReadOnly()`.
 
-Generating the contract throws if `param` isn't an optional field of the
-query or body schema, or if `next` isn't a field of the success response.
+### When the last page isn't `null`
+
+Some APIs mark the last page another way. Declare it, or the infinite query
+keeps fetching. Redis `SCAN`, for example, returns `"0"` at the end, so without
+`end` paging would start over from the first page.
+
+```typescript
+@Paginate({ param: 'cursor', next: 'cursor', end: '0' }) // end: a value or an array of values
+@Paginate({ param: 'after', next: 'last', more: 'hasMore' }) // stop unless hasMore is true
+```
+
+`end` lists values of `next` that mean "no more pages", in addition to a missing or
+`null` value. `more` is a path to a boolean in the response; unless it is `true`,
+there are no more pages.
+
+### Paging the app computes
+
+For offset or page-number paging, the next page comes from the response rather
+than from a field of it (for example `page + 1` while `page * limit < total`). Leave
+out `next`: the infinite query then requires a `getNextPageParam` option, and usually
+an `initialPageParam`:
+
+```typescript
+@Get()
+@Query(z.object({ page: z.coerce.number().int().min(1).default(1), limit: z.coerce.number().default(20) }))
+@Returns(200, UserListSchema) // { items, page, limit, total }
+@Paginate({ param: 'page' })
+list() {}
+```
+
+```tsx
+useUsersListInfinite(
+  { query: { limit: 50 } },
+  {
+    initialPageParam: 1,
+    getNextPageParam: (last) => (last.page * last.limit < last.total ? last.page + 1 : undefined),
+  },
+);
+```
+
+With a `next` path you can still pass `getNextPageParam` and `initialPageParam` in
+`options`. They override the generated paging, which covers any shape `@Paginate`
+can't describe.
+
+Generating the contract throws if `param` isn't an optional field of the query or
+body schema, if `next` or `more` isn't a field of the success response (`more`
+must be a boolean), or if an `end` value isn't a valid value of `next`.

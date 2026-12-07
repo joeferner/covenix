@@ -217,15 +217,22 @@ export const ContractOperationSchema = z.object({
   readOnly: z.boolean().optional(),
   /**
    * `@Paginate()`: the operation is cursor-paged. `param` is the optional request
-   * field carrying the cursor (in the `query` or `body` object, per `in`); `next`
-   * is the property path in the success response body to the next page's cursor
-   * (absent or `null` there means no more pages).
+   * field carrying the cursor (in the `query` or `body` object, per `in`). `next`
+   * is the property path in the success response body to the next page's cursor:
+   * a missing or `null` value there, one of the `end` values, or a `false` at the
+   * `more` path means no more pages. Without `next` the client computes the next
+   * cursor itself (e.g. offset paging).
    */
   paginate: z
     .object({
       param: z.string(),
       in: z.enum(['query', 'body']),
-      next: z.array(z.string()).min(1),
+      next: z.array(z.string()).min(1).optional(),
+      end: z
+        .array(z.union([z.string(), z.number(), z.boolean()]))
+        .min(1)
+        .optional(),
+      more: z.array(z.string()).min(1).optional(),
     })
     .optional(),
   params: SchemaNodeSchema.optional(),
@@ -366,7 +373,7 @@ function contractPaginate(
   route: RouteMetadata,
   operationId: string,
 ): NonNullable<ContractOperation['paginate']> {
-  const { param, next } = route.paginate as NonNullable<RouteMetadata['paginate']>;
+  const { param, next, end, more } = route.paginate as NonNullable<RouteMetadata['paginate']>;
   const fail = (why: string): never => {
     throw new Error(`covenix: @Paginate() on ${operationId}: ${why}`);
   };
@@ -383,14 +390,35 @@ function contractPaginate(
   const success = Object.entries(route.responses).find(
     ([status, decl]) => Number(status) >= 200 && Number(status) < 300 && decl.schema,
   )?.[1].schema;
-  let node: ZodType | undefined = success;
-  for (const segment of next) {
-    node = objectShape(node)?.[segment];
-    if (!node) {
-      fail(`next path '${next.join('.')}' is not a field of the success response schema`);
+  /** The success response field at a path, or a contract error naming `what`. */
+  const responseField = (path: string[], what: string): ZodType => {
+    let node: ZodType | undefined = success;
+    for (const segment of path) {
+      node = objectShape(node)?.[segment];
+      if (!node) {
+        return fail(
+          `${what} path '${path.join('.')}' is not a field of the success response schema`,
+        );
+      }
+    }
+    return node as ZodType;
+  };
+  const nextField = next ? responseField(next, 'next') : undefined;
+  for (const value of end ?? []) {
+    if (nextField && !nextField.safeParse(value).success) {
+      fail(`end value ${JSON.stringify(value)} is not a valid value of next '${next?.join('.')}'`);
     }
   }
-  return { param, in: where, next };
+  if (more && !responseField(more, 'more').safeParse(false).success) {
+    fail(`more path '${more.join('.')}' must be a boolean field`);
+  }
+  return {
+    param,
+    in: where,
+    ...(next ? { next } : {}),
+    ...(end ? { end } : {}),
+    ...(more ? { more } : {}),
+  };
 }
 
 /**

@@ -90,6 +90,7 @@ export type {
   FileResponseDecl,
   HttpMethod,
   ParamMetadata,
+  PaginateEndValue,
   PaginateMetadata,
   ParamSource,
   ResponseMetadata,

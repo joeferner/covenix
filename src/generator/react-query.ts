@@ -153,11 +153,23 @@ type QueryHookOptions<TQueryFnData, TError, TData, TQueryKey extends QueryKey> =
   'queryKey' | 'queryFn'
 >;
 
-/** Options an infinite query hook accepts: anything but what the factory sets. */
+/**
+ * Options an infinite query hook accepts: anything but the key and fetcher the
+ * factory sets. \`initialPageParam\` and \`getNextPageParam\` override the generated
+ * paging, e.g. for a paging shape \`@Paginate\` can't describe.
+ */
 type InfiniteQueryHookOptions<TQueryFnData, TError, TData, TQueryKey extends QueryKey, TPageParam> = Omit<
   UseInfiniteQueryOptions<TQueryFnData, TError, TData, TQueryKey, TPageParam>,
   'queryKey' | 'queryFn' | 'initialPageParam' | 'getNextPageParam'
->;
+> &
+  Partial<
+    Pick<UseInfiniteQueryOptions<TQueryFnData, TError, TData, TQueryKey, TPageParam>, 'initialPageParam' | 'getNextPageParam'>
+  >;
+
+/** Infinite query options for an operation whose next cursor the app computes: \`getNextPageParam\` is required. */
+type InfiniteQueryHookOptionsWithNext<TQueryFnData, TError, TData, TQueryKey extends QueryKey, TPageParam> =
+  InfiniteQueryHookOptions<TQueryFnData, TError, TData, TQueryKey, TPageParam> &
+    Pick<UseInfiniteQueryOptions<TQueryFnData, TError, TData, TQueryKey, TPageParam>, 'getNextPageParam'>;
 
 /** Options a mutation hook accepts: anything but the key and mutator the factory sets. */
 type MutationHookOptions<TData, TError, TVariables, TContext> = Omit<
@@ -180,6 +192,36 @@ function access(base: string, name: string, optional = false): string {
   return /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name)
     ? `${base}${dot}${name}`
     : `${base}${optional ? '?.' : ''}[${JSON.stringify(name)}]`;
+}
+
+/** A response property path read off `lastPage`, optional-chained past the first segment. */
+function pagePath(path: string[]): string {
+  return path.reduce((base, segment, i) => access(base, segment, i > 0), 'lastPage');
+}
+
+/**
+ * The generated `getNextPageParam` for a `@Paginate` with a `next` path: the next
+ * cursor, or `undefined` (no more pages) when it is missing/`null`, one of the
+ * `end` values, or the `more` flag isn't `true`.
+ */
+function nextPageParam(paginate: NonNullable<ContractOperation['paginate']>): string {
+  const next = pagePath(paginate.next ?? []);
+  if (!paginate.end && !paginate.more) {
+    return `(lastPage) => ${next} ?? undefined`;
+  }
+  const stops = [
+    'next === undefined',
+    'next === null',
+    ...(paginate.end ?? []).map((v) => `next === ${JSON.stringify(v)}`),
+  ];
+  const lines = [
+    `(lastPage) => {`,
+    ...(paginate.more ? [`      if (${pagePath(paginate.more)} !== true) return undefined;`] : []),
+    `      const next = ${next};`,
+    `      return ${stops.join(' || ')} ? undefined : next;`,
+    `    }`,
+  ];
+  return lines.join('\n');
 }
 
 /** Whether an operation binds as a query (GET, `@ReadOnly()`, or `@Paginate()`). */
@@ -306,36 +348,41 @@ class Binding {
       `  ${where}${fieldRequired ? '' : '?'}: Omit<${slot}, ${param}>${fieldRequired ? '' : ' | undefined'};\n` +
       `};`;
     const cursor = `export type ${Stem}Cursor = NonNullable<${slot}[${param}]>;`;
-    const next = paginate.next.reduce(
-      (base, segment, i) => access(base, segment, i > 0),
-      'lastPage',
-    );
     const key = `ReturnType<typeof ${this.keyRef}.infinite>`;
-    const pageArg = `args${isArgsOptional(op) ? '?' : ''}: ${Stem}PageArgs`;
-    const fieldValue = `{ ...args${isArgsOptional(op) ? '?' : ''}.${where}, [${param}]: pageParam }`;
+    const argsOptional = isArgsOptional(op);
+    const fieldValue = `{ ...args${argsOptional ? '?' : ''}.${where}, [${param}]: pageParam }`;
     const pages = `InfiniteData<${Stem}Data, ${Stem}Cursor | undefined>`;
-    const opts = `InfiniteQueryHookOptions<${Stem}Data, ${Stem}Error, TData, ${key}, ${Stem}Cursor | undefined>`;
+    const generics = `<${Stem}Data, ${Stem}Error, TData, ${key}, ${Stem}Cursor | undefined>`;
+    // Without `next` the app computes the next cursor, so `getNextPageParam` is required.
+    const nextPage = paginate.next ? nextPageParam(paginate) : undefined;
+    const opts = `${nextPage ? 'InfiniteQueryHookOptions' : 'InfiniteQueryHookOptionsWithNext'}${generics}`;
+    const optsParam = nextPage ? `options?: ${opts}` : `options: ${opts}`;
+    // A required `options` can't follow an optional `args`.
+    const pageArg = `args${argsOptional ? (nextPage ? '?' : '') : ''}: ${Stem}PageArgs${argsOptional && !nextPage ? ' | undefined' : ''}`;
+    const how = nextPage
+      ? '`initialPageParam` / `getNextPageParam` in `options` override the generated paging'
+      : 'pass `getNextPageParam` (and `initialPageParam` if the first page needs one) to compute the next cursor';
     return [
       `/** Call args of \`${this.path.join('.')}\` without the cursor (the pages supply it). */`,
       pageArgs,
       `/** The cursor type of \`${this.path.join('.')}\`. */`,
       cursor,
       ``,
-      `${this.doc('infinite query options, paging by the cursor (for useInfiniteQuery, useSuspenseInfiniteQuery, prefetchInfiniteQuery, …).')}export function ${stem}InfiniteQueryOptions<TData = ${pages}>(`,
+      `${this.doc(`infinite query options, paging by the cursor (for useInfiniteQuery, useSuspenseInfiniteQuery, prefetchInfiniteQuery, …); ${how}.`)}export function ${stem}InfiniteQueryOptions<TData = ${pages}>(`,
       `  client: Client,`,
       `  ${pageArg},`,
-      `  options?: ${opts},`,
+      `  ${optsParam},`,
       `) {`,
-      `  return infiniteQueryOptions<${Stem}Data, ${Stem}Error, TData, ${key}, ${Stem}Cursor | undefined>({`,
+      `  return infiniteQueryOptions${generics}({`,
+      `    initialPageParam: undefined,`,
+      ...(nextPage ? [`    getNextPageParam: ${nextPage},`] : []),
       `    ...options,`,
       `    queryKey: ${this.keyRef}.infinite(args),`,
       `    queryFn: ({ pageParam, signal }) => ${this.call}({ ...args, ${where}: ${fieldValue}, signal } as ${Stem}Args),`,
-      `    initialPageParam: undefined,`,
-      `    getNextPageParam: (lastPage) => ${next} ?? undefined,`,
       `  });`,
       `}`,
       ``,
-      `${this.doc('`useInfiniteQuery` hook.')}export function use${Stem}Infinite<TData = ${pages}>(${pageArg}, options?: ${opts}) {`,
+      `${this.doc('`useInfiniteQuery` hook.')}export function use${Stem}Infinite<TData = ${pages}>(${pageArg}, ${optsParam}) {`,
       `  return useInfiniteQuery(${stem}InfiniteQueryOptions(useCovenixClient(), args, options));`,
       `}`,
     ].join('\n');
