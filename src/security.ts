@@ -45,6 +45,10 @@ export interface SecurityScheme {
    * {@link basic} set it by default; omit it for no challenge.
    */
   challenge?: string;
+  /** The description of the `401` documented for routes this scheme protects. */
+  unauthorizedDescription?: string;
+  /** The description of the `403` documented for routes requiring scopes of this scheme. */
+  insufficientScopeDescription?: string;
 }
 
 /** The `security` map passed to `new Covenix({ security })`, keyed by scheme name. */
@@ -107,23 +111,84 @@ export function effectiveSecurity(
   return { requirements: [], anonymous, source: 'none' };
 }
 
+/** The descriptions of the `401` and `403` documented for one scheme. */
+export interface SecurityResponseDescription {
+  /** For the `401` (the scheme's `unauthorizedDescription`). */
+  unauthorized?: string | undefined;
+  /** For the `403` (the scheme's `insufficientScopeDescription`). */
+  insufficientScope?: string | undefined;
+}
+
+/** {@link SecurityResponseDescription}s by scheme name. */
+export type SecurityResponseDescriptions = Record<string, SecurityResponseDescription>;
+
+/**
+ * The documented `401`/`403` descriptions of a `security` config, by scheme
+ * name. The `Covenix` instance passes them to its OpenAPI document; pass them to
+ * `generateSwagger()` for static generation.
+ */
+export function securityResponseDescriptions(config: SecurityConfig): SecurityResponseDescriptions {
+  const out: SecurityResponseDescriptions = {};
+  for (const [name, s] of Object.entries(config)) {
+    if (s.unauthorizedDescription !== undefined || s.insufficientScopeDescription !== undefined) {
+      out[name] = {
+        ...(s.unauthorizedDescription !== undefined
+          ? { unauthorized: s.unauthorizedDescription }
+          : {}),
+        ...(s.insufficientScopeDescription !== undefined
+          ? { insufficientScope: s.insufficientScopeDescription }
+          : {}),
+      };
+    }
+  }
+  return out;
+}
+
+const UNAUTHORIZED = 'Missing or invalid credentials';
+const INSUFFICIENT_SCOPE = 'Insufficient scope';
+
+/**
+ * The scheme description shared by every requirement, or `fallback` when one
+ * has none or two differ: a route accepting alternative schemes gets their text
+ * only when they agree.
+ */
+function sharedDescription(
+  requirements: SecurityRequirement[],
+  descriptions: SecurityResponseDescriptions | undefined,
+  key: keyof SecurityResponseDescription,
+  fallback: string,
+): string {
+  const texts = new Set(requirements.map((r) => descriptions?.[r.scheme]?.[key]));
+  const [only] = texts;
+  return texts.size === 1 && only !== undefined ? only : fallback;
+}
+
+/** Options of {@link withSecurityResponses}. */
+export interface SecurityResponsesOptions {
+  /** The `defaultSecurity` routes without their own `@Security` get. */
+  defaultSecurity?: DefaultSecurity | undefined;
+  /** `false` (the `securityResponses` option) returns the route's own responses. */
+  enabled?: boolean | undefined;
+  /** The schemes' own descriptions (OpenAPI only), from {@link securityResponseDescriptions}. */
+  descriptions?: SecurityResponseDescriptions | undefined;
+}
+
 /**
  * A route's responses for OpenAPI and the contract, with the responses its
  * security can produce: `401` for every route with security (its own, its
  * class's or the default, `@AllowAnonymous()` included, since a scheme may
  * still reject a bad credential), and `403` when a requirement has scopes. Both
- * are Problem Details, as `covenixErrorHandler` sends them. A status the route
- * declares itself is kept as declared. `@Public()` routes get neither.
- *
- * @param enabled - `false` (the `securityResponses` option) returns the route's own responses.
+ * are Problem Details, as `covenixErrorHandler` sends them. Their description is
+ * the schemes' `unauthorizedDescription`/`insufficientScopeDescription` when
+ * every scheme involved gives the same one, else a generic text. A status the
+ * route declares itself is kept as declared. `@Public()` routes get neither.
  */
 export function withSecurityResponses(
   route: Pick<RouteMetadata, 'security' | 'public' | 'allowAnonymous' | 'responses'>,
-  defaults: DefaultSecurity | undefined,
-  enabled = true,
+  options: SecurityResponsesOptions = {},
 ): Record<number, ResponseMetadata> {
-  const { requirements } = effectiveSecurity(route, defaults);
-  if (!enabled || requirements.length === 0) {
+  const { requirements } = effectiveSecurity(route, options.defaultSecurity);
+  if (options.enabled === false || requirements.length === 0) {
     return route.responses;
   }
   const problem = (description: string): ResponseMetadata => ({
@@ -132,9 +197,14 @@ export function withSecurityResponses(
     description,
   });
   const responses = { ...route.responses };
-  responses[401] ??= problem('Missing or invalid credentials');
-  if (requirements.some((r) => r.scopes.length > 0)) {
-    responses[403] ??= problem('Insufficient scope');
+  responses[401] ??= problem(
+    sharedDescription(requirements, options.descriptions, 'unauthorized', UNAUTHORIZED),
+  );
+  const scoped = requirements.filter((r) => r.scopes.length > 0);
+  if (scoped.length > 0) {
+    responses[403] ??= problem(
+      sharedDescription(scoped, options.descriptions, 'insufficientScope', INSUFFICIENT_SCOPE),
+    );
   }
   return responses;
 }
@@ -146,6 +216,19 @@ export interface SchemeOptions {
    * `components.securitySchemes` entry (CommonMark is allowed).
    */
   description?: string;
+  /**
+   * The description of the `401` documented for routes this scheme protects,
+   * e.g. `'Missing, invalid or expired session token'`. Used when it is the
+   * route's only scheme, or all its alternatives give the same text; otherwise
+   * the generic `'Missing or invalid credentials'`.
+   */
+  unauthorizedDescription?: string;
+  /**
+   * The description of the `403` documented for routes requiring scopes of this
+   * scheme; the generic `'Insufficient scope'` by default. Combined like
+   * `unauthorizedDescription`.
+   */
+  insufficientScopeDescription?: string;
 }
 
 /** The `WWW-Authenticate` options shared by the {@link bearer} and {@link basic} builders. */
@@ -177,6 +260,20 @@ export interface ChallengeOptions extends SchemeOptions {
 /** The `description` of a scheme object, when the options give one. */
 function description(options: SchemeOptions): { description?: string } {
   return options.description !== undefined ? { description: options.description } : {};
+}
+
+/** The documented-response descriptions of a scheme, when the options give them. */
+function responseDescriptions(
+  options: SchemeOptions,
+): Pick<SecurityScheme, 'unauthorizedDescription' | 'insufficientScopeDescription'> {
+  return {
+    ...(options.unauthorizedDescription !== undefined
+      ? { unauthorizedDescription: options.unauthorizedDescription }
+      : {}),
+    ...(options.insufficientScopeDescription !== undefined
+      ? { insufficientScopeDescription: options.insufficientScopeDescription }
+      : {}),
+  };
 }
 
 /** Formats `value` as an HTTP `quoted-string` (RFC 9110 §5.6.4). */
@@ -284,6 +381,7 @@ export function bearer(handler: CredentialHandler, options: BearerOptions = {}):
     },
     handler: (req, scopes) => handler(req, scopes, bearerToken(req)),
     ...httpChallenge('Bearer', options),
+    ...responseDescriptions(options),
   };
 }
 
@@ -303,6 +401,7 @@ export function basic(handler: SecurityHandler, options: BasicOptions = {}): Sec
     scheme: { type: 'http', scheme: 'basic', ...description(options) },
     handler,
     ...httpChallenge('Basic', options, 'api'),
+    ...responseDescriptions(options),
   };
 }
 
@@ -338,6 +437,7 @@ export function apiKey(
     scheme: { type: 'apiKey', in: location.in, name: location.name, ...description(options) },
     handler: (req, scopes) => handler(req, scopes, apiKeyValue(req, location)),
     ...(options.challenge !== undefined ? { challenge: options.challenge } : {}),
+    ...responseDescriptions(options),
   };
 }
 
@@ -361,5 +461,6 @@ export function oauth2(
     scheme: { type: 'oauth2', flows, ...description(options) },
     handler,
     ...(options.challenge !== undefined ? { challenge: options.challenge } : {}),
+    ...responseDescriptions(options),
   };
 }

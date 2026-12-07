@@ -9,6 +9,7 @@ import {
   effectiveSecurity,
   withSecurityResponses,
   type DefaultSecurity,
+  type SecurityResponseDescriptions,
   type SecuritySchemes,
 } from './security.js';
 import { isJsonSchema, JSON_VALUE_ID } from './contract-convert.js';
@@ -43,6 +44,12 @@ export interface OpenApiOptions {
    * `Covenix` instance passes its `securityResponses`.
    */
   securityResponses?: boolean | undefined;
+  /**
+   * The schemes' `unauthorizedDescription`/`insufficientScopeDescription`, by
+   * scheme name, for the documented `401`/`403`. The `Covenix` instance passes
+   * them; for static generation, pass `securityResponseDescriptions(security)`.
+   */
+  securityResponseDescriptions?: SecurityResponseDescriptions | undefined;
   /** OpenAPI spec version to emit. Defaults to `'3.1'`. */
   specVersion?: SpecVersion | undefined;
   /** `servers` array for the document (base URLs). */
@@ -368,6 +375,8 @@ class DocumentBuilder {
   private defaultSecurity: DefaultSecurity | undefined;
   /** The document's `securityResponses`, set by {@link DocumentBuilder.build}. */
   private securityResponses = true;
+  /** The document's `securityResponseDescriptions`, set by {@link DocumentBuilder.build}. */
+  private securityResponseDescriptions: SecurityResponseDescriptions | undefined;
 
   public build(
     sources: ControllerSource[],
@@ -377,6 +386,7 @@ class DocumentBuilder {
     const names = resolveOperationNames(sources);
     this.defaultSecurity = options.defaultSecurity;
     this.securityResponses = options.securityResponses ?? true;
+    this.securityResponseDescriptions = options.securityResponseDescriptions;
     const paths: OpenAPIV3_1.PathsObject = {};
     for (const [index, { prototype: proto, basePrefix }] of sources.entries()) {
       // The registration-time base path (e.g. `/v1`) sits in front of the
@@ -435,11 +445,11 @@ class DocumentBuilder {
       ...(route.cookies ? this.parameters(route.cookies, 'cookie') : []),
     ];
     const responses: Record<string, OpenAPIV3_1.ResponseObject> = {};
-    const routeResponses = withSecurityResponses(
-      route,
-      this.defaultSecurity,
-      this.securityResponses,
-    );
+    const routeResponses = withSecurityResponses(route, {
+      defaultSecurity: this.defaultSecurity,
+      enabled: this.securityResponses,
+      descriptions: this.securityResponseDescriptions,
+    });
     for (const [status, decl] of Object.entries(routeResponses)) {
       // A file response wins the description fallback; otherwise the @Returns one.
       const response: OpenAPIV3_1.ResponseObject = {

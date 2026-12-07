@@ -348,7 +348,10 @@ export function generateContractDocument(
         path: contractPath(prefix, route.path),
         responses: Object.fromEntries(
           Object.entries(
-            withSecurityResponses(route, options.defaultSecurity, options.securityResponses),
+            withSecurityResponses(route, {
+              defaultSecurity: options.defaultSecurity,
+              enabled: options.securityResponses,
+            }),
           ).map(([status, decl]) => [status, contractResponse(decl, convert)]),
         ),
         ...(route.tags && route.tags.length > 0 ? { tags: route.tags } : {}),
